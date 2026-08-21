@@ -1,0 +1,71 @@
+.analysis-section {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  margin-top: var(--space-3);
+  overflow: hidden;
+}
+
+.analysis-section-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: none;
+  border: none;
+  padding: var(--space-4);
+  cursor: pointer;
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.analysis-section-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.analysis-section-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.analysis-section-value {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.analysis-section-chevron {
+  display: inline-block;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-medium) var(--ease);
+}
+
+.analysis-section.open .analysis-section-chevron {
+  transform: rotate(180deg);
+}
+
+/* This is the piece that makes the expand/collapse feel smooth:
+   we animate max-height from 0 to the measured content height. */
+.analysis-section-content {
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height var(--duration-medium) var(--ease);
+}
+
+.analysis-section-inner {
+  padding: 0 var(--space-4) var(--space-4);
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.analysis-section-inner p {
+  margin: var(--space-1) 0;
+  display: flex;
+  justify-content: space-between;
+}
+
+.analysis-section-inner .analysis-check {
+  color: var(--accent-green);
+  margin-left: var(--space-2);
+}

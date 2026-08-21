@@ -1,0 +1,65 @@
+.peer-table-wrapper {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow-x: auto;
+  margin-top: var(--space-3);
+}
+
+.peer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.peer-table th,
+.peer-table td {
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+}
+
+.peer-table thead {
+  border-bottom: 1px solid var(--border);
+}
+
+.peer-table-sort-btn {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 0;
+}
+
+.peer-table-sort-btn:hover {
+  color: var(--text-primary);
+}
+
+.peer-table-sort-arrow {
+  color: var(--accent-blue);
+}
+
+.peer-table tbody tr {
+  border-bottom: 1px solid var(--border);
+}
+
+.peer-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.peer-table td {
+  color: var(--text-primary);
+}
+
+.peer-table-active-row {
+  background-color: var(--bg-card-hover);
+}
+
+.peer-table-active-row td:first-child {
+  color: var(--accent-green);
+  font-weight: 600;
+}

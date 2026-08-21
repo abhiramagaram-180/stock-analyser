@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Stock Analyser</title>
+
+  <!-- This line connects our CSS file to this HTML file -->
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <h1>Stock Analyser</h1>
+
+  <div class="card">
+
+    <h2 class="stock-name">TCS</h2>
+
+    <p><span class="label">Current Price:</span> ₹2452.70</p>
+    <p><span class="label">Overall Rating:</span> Strong Setup</p>
+    <p><span class="label">Score:</span> 9.3 / 10</p>
+
+    <button id="analysisBtn">Show Analysis</button>
+
+    <!-- This section is hidden by default using the "hidden" class in CSS -->
+    <div id="analysisDetails" class="hidden">
+      <hr />
+      <p><span class="label">Technical:</span> Strong</p>
+      <p><span class="label">Momentum:</span> Positive</p>
+      <p><span class="label">Valuation:</span> Reasonable</p>
+      <p><span class="label">Fundamentals:</span> Strong</p>
+    </div>
+
+  </div>
+
+  <!-- This line connects our JavaScript file to this HTML file -->
+  <script src="script.js"></script>
+</body>
+</html>

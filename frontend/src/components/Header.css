@@ -1,0 +1,10 @@
+.app-header {
+  padding-top: var(--space-2);
+}
+
+.app-title {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
+}

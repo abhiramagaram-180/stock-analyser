@@ -1,0 +1,33 @@
+.rating-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+
+.rating-summary-item {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  text-align: center;
+}
+
+.rating-summary-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rating-summary-value {
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: var(--space-1);
+}
+
+@media (max-width: 480px) {
+  .rating-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

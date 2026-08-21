@@ -1,0 +1,62 @@
+.stock-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+  transition: background-color var(--duration-fast) var(--ease),
+    transform var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+
+.stock-card:hover {
+  background-color: var(--bg-card-hover);
+  border-color: #3a3a3f;
+  transform: translateY(-1px);
+}
+
+.stock-card-symbol {
+  font-weight: 700;
+  font-size: 16px;
+}
+
+.stock-card-name {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.stock-card-subtitle {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.stock-card-numbers {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.stock-card-price {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.stock-card-rating {
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.stock-card-score {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}

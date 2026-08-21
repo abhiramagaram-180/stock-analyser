@@ -1,0 +1,63 @@
+.sector-comparison {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.sector-comparison-title {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-3);
+}
+
+.sector-comparison-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.sector-comparison-row:first-of-type {
+  border-top: none;
+}
+
+.sector-comparison-label {
+  font-weight: 600;
+  min-width: 60px;
+}
+
+.sector-comparison-values {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sector-comparison-stock {
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sector-comparison-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.sector-comparison-badge.above {
+  color: var(--accent-green);
+  background-color: rgba(52, 211, 153, 0.12);
+}
+
+.sector-comparison-badge.below {
+  color: var(--accent-amber);
+  background-color: rgba(245, 185, 66, 0.12);
+}
