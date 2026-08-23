@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import './AnalysisSection.css';
 
 // A reusable expand/collapse section used for Technical, Momentum,
@@ -16,7 +16,14 @@ function AnalysisSection({ title, value, children }) {
   const [isOpen, setIsOpen] = useState(false);
   const contentRef = useRef(null);
 
-  const maxHeight = isOpen ? `${contentRef.current?.scrollHeight ?? 0}px` : '0px';
+  // Imperatively syncs the DOM node's max-height with `isOpen`, rather than
+  // reading contentRef.current during render - refs should only be read
+  // outside of render (here, in an effect).
+  useEffect(() => {
+    const node = contentRef.current;
+    if (!node) return;
+    node.style.maxHeight = isOpen ? `${node.scrollHeight}px` : '0px';
+  }, [isOpen, children]);
 
   return (
     <div className={`analysis-section ${isOpen ? 'open' : ''}`}>
@@ -35,7 +42,6 @@ function AnalysisSection({ title, value, children }) {
 
       <div
         className="analysis-section-content"
-        style={{ maxHeight }}
         ref={contentRef}
       >
         <div className="analysis-section-inner">{children}</div>

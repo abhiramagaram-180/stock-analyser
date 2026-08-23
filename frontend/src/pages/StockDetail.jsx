@@ -183,9 +183,11 @@ function StockDetail({ symbol, onBack }) {
   const [isPeersLoading, setIsPeersLoading] = useState(true);
 
   useEffect(() => {
-    // Reset state whenever the symbol changes.
-    setIsLoading(true);
-    setErrorMessage(null);
+    // No manual reset of isLoading/errorMessage here: App.jsx always fully
+    // unmounts Home/Category and mounts a fresh StockDetail to view a
+    // different symbol (see App.jsx), so this effect only ever runs once
+    // per mount, when isLoading/errorMessage already hold their initial
+    // values (true / null).
 
     // `cancelled` guards against setting state after the component has
     // moved on to a different symbol (or unmounted) before the fetch
@@ -272,7 +274,10 @@ function StockDetail({ symbol, onBack }) {
       return undefined;
     }
 
-    setIsPeersLoading(true);
+    // No manual reset of isPeersLoading here, for the same reason as the
+    // main fetch effect above: this effect only runs once per mount (when
+    // isLoading first settles to false), when isPeersLoading already holds
+    // its initial value (true).
 
     let cancelled = false;
 
