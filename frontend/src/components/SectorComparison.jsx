@@ -1,13 +1,17 @@
+import { formatNumber } from '../utils/format.js';
 import './SectorComparison.css';
 
 // `metrics` is an array like:
-// [{ label: 'P/E', stockValue: 17.24, sectorAvg: 21.5 }, { label: 'ROE', stockValue: 47.7, sectorAvg: 29.4, unit: '%' }]
+// [{ label: 'P/E', stockValue: 16.72, sectorAvg: 23.7 },
+//  { label: 'ROE', stockValue: 47.74, sectorAvg: 26.41, unit: '%' }]
 //
-// For each metric we just compare stockValue to sectorAvg and say
-// "Above sector average" or "Below sector average" - kept as plain,
-// beginner-friendly wording rather than a judgment call on whether
-// that's good or bad (that nuance belongs in the rating logic, not here).
+// Deliberately neutral wording: "above"/"below sector average" is a fact,
+// whereas calling it good or bad is a judgement that belongs in the rating
+// logic, not in a comparison row. A high P/E above the sector average is
+// not automatically bad, and implying otherwise would be misleading.
 function SectorComparison({ sector, metrics }) {
+  if (!metrics || metrics.length === 0) return null;
+
   return (
     <div className="sector-comparison">
       <div className="sector-comparison-title">How this compares to {sector}</div>
@@ -22,14 +26,17 @@ function SectorComparison({ sector, metrics }) {
 
             <span className="sector-comparison-values">
               <span className="sector-comparison-stock">
-                {metric.stockValue}
+                {formatNumber(metric.stockValue)}
                 {unit}
               </span>
-              <span className="sector-comparison-sep">vs sector avg {metric.sectorAvg}{unit}</span>
+              <span className="sector-comparison-sep">
+                vs sector avg {formatNumber(metric.sectorAvg)}
+                {unit}
+              </span>
             </span>
 
             <span className={`sector-comparison-badge ${isAbove ? 'above' : 'below'}`}>
-              {isAbove ? 'Above sector average' : 'Below sector average'}
+              {isAbove ? 'Above average' : 'Below average'}
             </span>
           </div>
         );

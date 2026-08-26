@@ -2,6 +2,7 @@ import { useState } from 'react';
 import Home from './pages/Home.jsx';
 import Category from './pages/Category.jsx';
 import StockDetail from './pages/StockDetail.jsx';
+import DataSourceFooter from './components/DataSourceFooter.jsx';
 import './App.css';
 
 // The whole app has three "screens": Home, a Category list, and a Stock
@@ -27,12 +28,11 @@ function App() {
     setView({ screen: 'category', type, value });
   }
 
+  let screen;
   if (view.screen === 'detail') {
-    return <StockDetail symbol={view.symbol} onBack={goHome} />;
-  }
-
-  if (view.screen === 'category') {
-    return (
+    screen = <StockDetail symbol={view.symbol} onBack={goHome} />;
+  } else if (view.screen === 'category') {
+    screen = (
       <Category
         type={view.type}
         value={view.value}
@@ -40,9 +40,16 @@ function App() {
         onBack={goHome}
       />
     );
+  } else {
+    screen = <Home onSelectStock={goToStock} onSelectCategory={goToCategory} />;
   }
 
-  return <Home onSelectStock={goToStock} onSelectCategory={goToCategory} />;
+  return (
+    <>
+      {screen}
+      <DataSourceFooter />
+    </>
+  );
 }
 
 export default App;

@@ -1,26 +1,27 @@
 import { useState } from 'react';
+import { EMPTY, formatCurrency, formatNumber, formatPercent } from '../utils/format.js';
 import './PeerTable.css';
 
-// Column definitions live in one array, used both for the header row and
-// for rendering each cell. This is what lets the table stay generic -
-// there's only ONE table markup, and sorting/formatting is data-driven
-// instead of hard-coded per column.
+// Column definitions live in one array, used for both the header row and
+// the cells. That's what keeps the table generic: one piece of markup, with
+// sorting and formatting driven by data rather than hardcoded per column.
+//
+// Keys are the snake_case names the /peers endpoint returns. Every column
+// now has an explicit formatter - previously P/E and Debt/Equity had none,
+// so raw API floats reached the screen as "16.723576".
 const COLUMNS = [
   { key: 'name', label: 'Company' },
-  { key: 'price', label: 'Current Price', format: (v) => `₹${v.toFixed(2)}` },
-  { key: 'pe', label: 'P/E' },
-  { key: 'roe', label: 'ROE', format: (v) => `${v}%` },
-  { key: 'debtEquity', label: 'Debt/Equity' },
-  { key: 'revenueGrowth', label: 'Revenue Growth', format: (v) => `${v}%` },
-  { key: 'earningsGrowth', label: 'Earnings Growth', format: (v) => `${v}%` },
-  { key: 'dividendYield', label: 'Dividend Yield', format: (v) => `${v}%` },
+  { key: 'price', label: 'Price', format: (v) => formatCurrency(v) },
+  { key: 'pe', label: 'P/E', format: (v) => formatNumber(v) },
+  { key: 'roe', label: 'ROE', format: (v) => formatPercent(v) },
+  { key: 'debt_equity', label: 'Debt/Equity', format: (v) => formatNumber(v) },
+  { key: 'revenue_growth', label: 'Rev. Growth', format: (v) => formatPercent(v) },
+  { key: 'earnings_growth', label: 'Earn. Growth', format: (v) => formatPercent(v) },
+  { key: 'dividend_yield', label: 'Div. Yield', format: (v) => formatPercent(v, 2) },
 ];
 
-// `peers` is an array of objects like:
-// { symbol, name, price, pe, roe, debtEquity, revenueGrowth, earningsGrowth, dividendYield }
 function PeerTable({ peers, activeSymbol }) {
-  // sortKey = which column we're sorted by right now (or null = original order)
-  // sortAsc = ascending (true) or descending (false)
+  // sortKey = the column we're sorted by (null = the order the API returned)
   const [sortKey, setSortKey] = useState(null);
   const [sortAsc, setSortAsc] = useState(true);
 
@@ -33,14 +34,20 @@ function PeerTable({ peers, activeSymbol }) {
     }
   }
 
-  // Sort a COPY of the array ([...peers]) so we never mutate the original
-  // data coming from mockData.js.
+  // Sort a copy so the caller's array is never mutated. Missing values are
+  // always pushed to the bottom regardless of sort direction - a stock with
+  // no ROE shouldn't top the "highest ROE" ordering just because null
+  // happens to compare low.
   const sortedPeers = [...peers].sort((a, b) => {
     if (!sortKey) return 0;
+
     const aVal = a[sortKey];
     const bVal = b[sortKey];
+
+    if (aVal == null && bVal == null) return 0;
     if (aVal == null) return 1;
     if (bVal == null) return -1;
+
     if (typeof aVal === 'string') {
       return sortAsc ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal);
     }
@@ -53,7 +60,9 @@ function PeerTable({ peers, activeSymbol }) {
         <thead>
           <tr>
             {COLUMNS.map((col) => (
-              <th key={col.key}>
+              <th key={col.key} aria-sort={
+                sortKey === col.key ? (sortAsc ? 'ascending' : 'descending') : 'none'
+              }>
                 <button
                   type="button"
                   className="peer-table-sort-btn"
@@ -76,14 +85,21 @@ function PeerTable({ peers, activeSymbol }) {
             >
               {COLUMNS.map((col) => {
                 const value = peer[col.key];
+
                 let display;
                 if (col.key === 'name') {
-                  display = `${peer.symbol} · ${peer.name}`;
+                  display = (
+                    <>
+                      <span className="peer-table-symbol">{peer.symbol}</span>
+                      <span className="peer-table-name">{peer.name}</span>
+                    </>
+                  );
                 } else if (value == null) {
-                  display = '—';
+                  display = EMPTY;
                 } else {
                   display = col.format ? col.format(value) : value;
                 }
+
                 return <td key={col.key}>{display}</td>;
               })}
             </tr>

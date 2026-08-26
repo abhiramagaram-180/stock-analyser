@@ -1,211 +1,148 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Header from '../components/Header.jsx';
 import SearchBar from '../components/SearchBar.jsx';
 import MarketCapCard from '../components/MarketCapCard.jsx';
-import { stocksData, marketCapCategories, sectors, searchableStocks } from '../data/mockData.js';
+import { ErrorState, LoadingSkeleton } from '../components/StateMessage.jsx';
+import { fetchStocks } from '../api.js';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
-
-// The three category names ("Large Cap", "Mid Cap", "Small Cap") are a
-// fixed, known taxonomy (AMFI/SEBI's own categories) - not something
-// this app invents. We reuse mockData.js just for that ordered list of
-// names, NOT for which stock represents each one live.
-const MARKET_CAP_CATEGORY_NAMES = marketCapCategories.map((c) => c.category);
-
-// Converts a GET /api/stocks/{symbol} response into just the fields
-// MarketCapCard.jsx actually needs ({symbol, price, rating, score}) -
-// the live list endpoint (GET /api/stocks) doesn't include these, so a
-// second fetch per representative is needed to keep the card fully live.
-function apiDataToCardStock(apiData) {
-  return {
-    symbol: apiData.symbol,
-    price: apiData.current_price,
-    rating: apiData.overall_rating,
-    score: apiData.overall_score,
-  };
-}
+// The three market-cap tiers, in the order AMFI/SEBI defines them. This is
+// a fixed regulatory taxonomy, not data - which is why it's a constant here
+// rather than something derived from whatever stocks happen to be loaded.
+const MARKET_CAP_TIERS = ['Large Cap', 'Mid Cap', 'Small Cap'];
 
 // The home page.
 //
-// Search list: fetched live from GET /api/stocks (unchanged from before).
+// PERFORMANCE NOTE: this page previously made FIVE network requests on
+// load - it fetched /api/stocks twice (two separate effects each doing the
+// same call), then ran a full analysis request for one "representative"
+// stock in each of the three market-cap tiers, purely to print a price and
+// a rating on the cards.
 //
-// Market Cap cards: now derived from the live stock list's
-// market_cap_category field (AMFI classification, via the backend) -
-// NOT the old hardcoded TCS/PERSISTENT/ROUTEMOBILE representatives. For
-// each of the three tiers, we pick whichever live stock happens to come
-// first in that tier as the "representative" (a simple, arbitrary choice
-// - not a ranking algorithm) and fetch its full stats. A tier with zero
-// live stocks (very possible - see the Market Cap milestone notes) shows
-// a genuine empty state rather than fake data.
-//
-// mockData.js is used ONLY as a fallback if the live /api/stocks request
-// fails outright - never to paper over a tier that's legitimately empty.
+// It now makes exactly ONE request. The cards show how many stocks are in
+// each tier, which is both more useful than an arbitrarily-chosen
+// representative and free to compute from the list we already have. That
+// matters as the universe grows: this page's cost no longer scales with
+// the number of stocks.
 function Home({ onSelectStock, onSelectCategory }) {
-  const [stocks, setStocks] = useState(searchableStocks);
+  const [stocks, setStocks] = useState(null);
+  const [error, setError] = useState(null);
+  const [reloadToken, setReloadToken] = useState(0);
 
-  const [marketCapCards, setMarketCapCards] = useState(null);
-  const [isMarketCapLoading, setIsMarketCapLoading] = useState(true);
-  const [marketCapError, setMarketCapError] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchStocks() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/stocks`);
-
-        if (!response.ok) {
-          throw new Error(`API returned status ${response.status}`);
-        }
-
-        const data = await response.json();
-
-        if (!cancelled) {
-          setStocks(data);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error('Failed to fetch stock list from API:', error);
-          setStocks(searchableStocks);
-        }
-      }
-    }
-
-    fetchStocks();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const reload = useCallback(() => setReloadToken((token) => token + 1), []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
-    async function fetchMarketCapCards() {
-      setIsMarketCapLoading(true);
-      setMarketCapError(null);
+    fetchStocks({ signal: controller.signal })
+      .then((data) => {
+        setStocks(data);
+        setError(null);
+      })
+      .catch((fetchError) => {
+        if (fetchError.name === 'AbortError') return;
+        // No mock-data fallback any more. Silently swapping in demo numbers
+        // meant the user could be looking at fabricated prices without
+        // knowing - the worst possible failure mode for a tool used to make
+        // investment decisions. An honest error is better.
+        setError(fetchError);
+        setStocks(null);
+      });
 
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/stocks`);
+    return () => controller.abort();
+  }, [reloadToken]);
 
-        if (!response.ok) {
-          throw new Error(`API returned status ${response.status}`);
-        }
+  // Counts per tier, derived from the single list we already fetched.
+  const tierCounts = useMemo(() => {
+    if (!stocks) return {};
+    return stocks.reduce((counts, stock) => {
+      const tier = stock.market_cap_category;
+      if (tier) counts[tier] = (counts[tier] || 0) + 1;
+      return counts;
+    }, {});
+  }, [stocks]);
 
-        const allStocks = await response.json();
-
-        // Pick one representative symbol per tier - just the first live
-        // stock we find in that category, or null if there are none.
-        const representativeSymbols = MARKET_CAP_CATEGORY_NAMES.map((category) => {
-          const match = allStocks.find((stock) => stock.market_cap_category === category);
-          return { category, symbol: match?.symbol ?? null };
-        });
-
-        // Fetch full stats only for tiers that actually have a live
-        // representative. Promise.allSettled so one bad fetch doesn't
-        // blank out the other tiers.
-        const detailResults = await Promise.allSettled(
-          representativeSymbols.map(({ symbol }) =>
-            symbol
-              ? fetch(`${API_BASE_URL}/api/stocks/${symbol}`).then((res) => {
-                  if (!res.ok) throw new Error(`API returned status ${res.status} for ${symbol}`);
-                  return res.json();
-                })
-              : Promise.resolve(null)
-          )
-        );
-
-        const cards = representativeSymbols.map(({ category }, index) => {
-          const result = detailResults[index];
-          const stock =
-            result.status === 'fulfilled' && result.value
-              ? apiDataToCardStock(result.value)
-              : null;
-          return { category, stock };
-        });
-
-        if (!cancelled) {
-          setMarketCapCards(cards);
-          setIsMarketCapLoading(false);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error('Failed to fetch live market-cap data:', error);
-          setMarketCapError(
-            "Couldn't reach the live stock list - showing saved demo data instead."
-          );
-          // Fall back to the ORIGINAL mock representatives, exactly as
-          // before this milestone - only when the live request itself
-          // failed, not just because a tier came back empty.
-          const mockCards = marketCapCategories.map(({ category, representativeSymbol }) => ({
-            category,
-            stock: stocksData[representativeSymbol],
-          }));
-          setMarketCapCards(mockCards);
-          setIsMarketCapLoading(false);
-        }
-      }
+  // Sectors come from the live data, NOT a hardcoded list. The old
+  // hardcoded list ("Automobile", "Consumer", ...) didn't match the sector
+  // names the data actually uses ("Consumer Cyclical", "Consumer
+  // Defensive"), so two real stocks were unreachable through the sector
+  // pills. Deriving them means a pill can never point at an empty sector,
+  // and a newly-added stock in a brand-new sector appears automatically.
+  const sectors = useMemo(() => {
+    if (!stocks) return [];
+    const counts = new Map();
+    for (const stock of stocks) {
+      if (stock.sector) counts.set(stock.sector, (counts.get(stock.sector) || 0) + 1);
     }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([sector, count]) => ({ sector, count }));
+  }, [stocks]);
 
-    fetchMarketCapCards();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const isLoading = !stocks && !error;
 
   return (
     <div className="page fade-in">
       <Header />
 
-      <SearchBar stocks={stocks} onSelectStock={onSelectStock} />
+      <SearchBar stocks={stocks || []} onSelectStock={onSelectStock} />
 
-      <div className="section-heading">Market Cap</div>
+      {error && (
+        <div style={{ marginTop: 'var(--space-5)' }}>
+          <ErrorState
+            title="Couldn't load your stocks"
+            message={error.message}
+            onRetry={reload}
+          />
+        </div>
+      )}
 
-      {marketCapError && <p className="empty-state">{marketCapError}</p>}
+      {!error && (
+        <>
+          <div className="section-heading">Market Cap</div>
 
-      <div className="market-cap-grid">
-        {isMarketCapLoading && <p className="empty-state">Loading market data...</p>}
-
-        {!isMarketCapLoading &&
-          marketCapCards.map(({ category, stock }) =>
-            stock ? (
-              <MarketCapCard
-                key={category}
-                category={category}
-                stock={stock}
-                onClick={() => onSelectCategory('marketCap', category)}
-              />
-            ) : (
-              // Genuine empty state for a tier with no live stocks yet -
-              // reuses the same card classes for consistent sizing/look
-              // rather than inventing new styling.
-              <button
-                key={category}
-                type="button"
-                className="market-cap-card"
-                onClick={() => onSelectCategory('marketCap', category)}
-              >
-                <div className="market-cap-label">{category}</div>
-                <p className="empty-state">No live stocks in this category yet.</p>
-              </button>
-            )
+          {isLoading ? (
+            <div className="market-cap-grid">
+              <LoadingSkeleton rows={3} height={120} />
+            </div>
+          ) : (
+            <div className="market-cap-grid">
+              {MARKET_CAP_TIERS.map((tier) => (
+                <MarketCapCard
+                  key={tier}
+                  category={tier}
+                  count={tierCounts[tier] || 0}
+                  onClick={() => onSelectCategory('marketCap', tier)}
+                />
+              ))}
+            </div>
           )}
-      </div>
 
-      <div className="section-heading">Sectors</div>
-      <div className="sector-pills">
-        {sectors.map((sector) => (
-          <button
-            key={sector}
-            type="button"
-            className="sector-pill"
-            onClick={() => onSelectCategory('sector', sector)}
-          >
-            {sector}
-          </button>
-        ))}
-      </div>
+          <div className="section-heading">Sectors</div>
+
+          {isLoading && <LoadingSkeleton rows={1} height={40} />}
+
+          {!isLoading && sectors.length === 0 && (
+            <p className="empty-state">
+              No sectors yet. Add a stock with{' '}
+              <code>python manage_stocks.py add TCS</code>.
+            </p>
+          )}
+
+          <div className="sector-pills">
+            {sectors.map(({ sector, count }) => (
+              <button
+                key={sector}
+                type="button"
+                className="sector-pill"
+                onClick={() => onSelectCategory('sector', sector)}
+              >
+                {sector}
+                <span className="sector-pill-count">{count}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

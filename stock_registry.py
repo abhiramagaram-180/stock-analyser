@@ -1,44 +1,55 @@
 """
-stock_registry.py
+stock_registry.py - symbol helpers shared across the acquisition pipeline.
 
-Small shared module so fetch_data.py, company_data.py, and
-manage_stocks.py all agree on two things, in exactly one place each:
+This module used to own two things: yfinance ticker resolution and stock
+discovery. Both have since moved to where they belong:
 
-1. resolve_ticker(symbol) - how to turn OUR symbol (e.g. "TCS") into the
-   ticker yfinance expects (e.g. "TCS.NS").
-2. discover_known_symbols() - which stocks we currently track, based on
-   what's actually in data/ - the same principle api/main.py already
-   uses to decide which stocks the backend can serve. No hardcoded
-   stock list lives here or anywhere else in the acquisition pipeline.
+  * Ticker resolution is provider-specific (yfinance wants "TCS.NS",
+    Zerodha wants instrument token 2953217), so it now lives inside each
+    provider - see providers/yfinance_provider.py.
+  * Discovery is a storage concern, so it now lives in stock_store.py.
+
+What remains here is symbol normalisation plus re-exports, so existing
+imports and scripts keep working and there's still one obvious place to
+look up "what does the app consider a valid symbol".
 """
 
-from pathlib import Path
-
-# NSE tickers are almost always just "{SYMBOL}.NS" - true for all of
-# RELIANCE.NS, TCS.NS, INFY.NS, HDFCBANK.NS. This override table exists
-# only for the exceptions (renamed companies, unusual series suffixes,
-# etc.) - add an entry here ONLY when the plain ".NS" convention is
-# actually wrong for a specific symbol. This is deliberately not a
-# growing list of every stock we track - just the exceptions to a rule.
-TICKER_OVERRIDES = {}
+from providers.yfinance_provider import TICKER_OVERRIDES, resolve_ticker
+from stock_store import discover_symbols
 
 
-def resolve_ticker(symbol):
+def normalize_symbol(symbol):
     """
-    Returns the yfinance ticker for a stock symbol. Checks the override
-    table first, then falls back to the "{SYMBOL}.NS" convention that
-    covers the overwhelming majority of NSE-listed stocks.
+    Canonical form of a user-supplied symbol: uppercase, no surrounding
+    whitespace. Everything that stores or looks up a symbol should run it
+    through here first so "tcs", " TCS " and "TCS" are the same stock.
     """
-    symbol = symbol.upper()
-    return TICKER_OVERRIDES.get(symbol, f"{symbol}.NS")
+    return (symbol or "").strip().upper()
 
 
-def discover_known_symbols():
+def is_valid_symbol(symbol):
     """
-    Returns the sorted list of stock symbols we currently have price
-    history for (data/{SYMBOL}.csv), used for "update everything we
-    already track" operations. This mirrors api/main.py's own discovery
-    logic - deliberately not a separate hardcoded list that could drift
-    out of sync with what the backend actually serves.
+    Cheap sanity check before hitting the network or touching the filesystem.
+
+    Deliberately permissive - NSE symbols include digits, ampersands and
+    hyphens (M&M, BAJAJ-AUTO, 3MINDIA) - it only rejects input that would be
+    unsafe or meaningless as a filename component.
     """
-    return sorted(path.stem.upper() for path in Path("data").glob("*.csv"))
+    symbol = normalize_symbol(symbol)
+    if not symbol or len(symbol) > 30:
+        return False
+    return all(character.isalnum() or character in "&-_." for character in symbol)
+
+
+# Backwards-compatible aliases. discover_known_symbols() was this module's
+# original name for what is now stock_store.discover_symbols().
+discover_known_symbols = discover_symbols
+
+__all__ = [
+    "TICKER_OVERRIDES",
+    "discover_known_symbols",
+    "discover_symbols",
+    "is_valid_symbol",
+    "normalize_symbol",
+    "resolve_ticker",
+]

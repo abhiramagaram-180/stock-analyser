@@ -1,57 +1,36 @@
-import os
-import json
-import yfinance as yf
+"""
+company_data.py - saves company fundamentals for a symbol into data/.
 
-from stock_registry import resolve_ticker, discover_known_symbols
+Fundamentals come from a FundamentalsProvider, which is a SEPARATE
+interface from the price provider on purpose: Zerodha's Kite Connect does
+not publish fundamentals at all, so this side of the pipeline is expected
+to stay on yfinance even after prices move to Zerodha.
+"""
+
+from providers import get_fundamentals_provider
+from stock_store import discover_symbols, save_fundamentals
 
 
-def fetch_company_info(symbol, ticker=None):
+def fetch_company_info(symbol, provider=None):
     """
-    Fetches fundamentals for `symbol` from yfinance and saves them to
-    data/{symbol}_info.json, overwriting any existing file.
+    Fetches fundamentals for `symbol` and saves them to
+    data/{SYMBOL}_info.json, replacing any existing file.
 
-    Same fetch/build-dict/save logic as the original company_data.py
-    script's loop body - parameterized so it can be called for any
-    symbol instead of only running inline for a hardcoded dict.
+    Individual missing fields are stored as null rather than dropped - the
+    scoring engine already treats None as "unknown" and simply excludes
+    that metric from the score.
     """
-    if ticker is None:
-        ticker = resolve_ticker(symbol)
+    provider = provider or get_fundamentals_provider()
 
-    os.makedirs("data", exist_ok=True)
-
-    symbol = symbol.upper()
-    stock = yf.Ticker(ticker)
-    info = stock.info
-
-    company_data = {
-        "Company": symbol,
-        "Current Price": info.get("currentPrice"),
-        "PE Ratio": info.get("trailingPE"),
-        "EPS": info.get("trailingEps"),
-        "Revenue Growth": info.get("revenueGrowth"),
-        "Earnings Growth": info.get("earningsGrowth"),
-        "ROE": info.get("returnOnEquity"),
-        "Debt to Equity": info.get("debtToEquity"),
-        "Market Cap": info.get("marketCap"),
-        "Dividend Yield": info.get("dividendYield"),
-        "Sector": info.get("sector"),
-        "Industry": info.get("industry"),
-        "52 Week High": info.get("fiftyTwoWeekHigh"),
-        "52 Week Low": info.get("fiftyTwoWeekLow"),
-    }
-
-    filename = f"data/{symbol}_info.json"
-    with open(filename, "w") as file:
-        json.dump(company_data, file, indent=4)
-
-    return filename
+    data = provider.get_fundamentals(symbol)
+    return save_fundamentals(symbol, data)
 
 
 if __name__ == "__main__":
-    # Same principle as fetch_data.py: running this directly refreshes
-    # fundamentals for every stock we already track (discovered from
-    # data/), not a hardcoded list. Use manage_stocks.py to add a new one.
-    symbols = discover_known_symbols()
+    # Same principle as fetch_data.py: refreshes every stock already in
+    # data/, discovered from disk rather than a hardcoded list.
+    provider = get_fundamentals_provider()
+    symbols = discover_symbols()
 
     if not symbols:
         print("No existing stocks found in data/ - nothing to fetch.")
@@ -59,7 +38,7 @@ if __name__ == "__main__":
     for symbol in symbols:
         print(f"\nFetching data for {symbol}...")
         try:
-            fetch_company_info(symbol)
-            print(f"Saved data/{symbol}_info.json")
+            path = fetch_company_info(symbol, provider=provider)
+            print(f"Saved {path}")
         except Exception as error:
             print(f"FAILED to fetch {symbol}: {error}")

@@ -1,56 +1,40 @@
-import os
-import yfinance as yf
+"""
+fetch_data.py - saves daily price history for a symbol into data/.
 
-from stock_registry import resolve_ticker, discover_known_symbols
+This no longer talks to yfinance directly. It asks the configured
+MarketDataProvider for candles and writes whatever comes back, which is
+what makes the yfinance -> Zerodha switch a config change rather than an
+edit to this file.
+"""
+
+from config import HISTORY_DAYS
+from providers import get_market_data_provider
+from stock_store import discover_symbols, save_price_history
 
 
-def fetch_price_history(symbol, ticker=None):
+def fetch_price_history(symbol, provider=None, days=None):
     """
-    Downloads 1 year of daily price history for `symbol` and saves it to
-    data/{symbol}.csv, overwriting any existing file.
+    Downloads daily price history for `symbol` and saves it to
+    data/{SYMBOL}.csv, replacing any existing file.
 
-    This is the exact same download/flatten/save logic the original
-    fetch_data.py script ran in a fixed 4-stock loop - now just
-    parameterized so it can be called for ANY symbol, by manage_stocks.py
-    or anything else, instead of only running inline for a hardcoded list.
-
-    Raises ValueError if yfinance returns no data (e.g. an invalid
-    ticker) - callers are expected to catch this per-symbol rather than
-    letting one bad symbol abort a whole batch.
+    Raises SymbolNotFound / ProviderError (from providers.base) on failure -
+    callers are expected to catch per-symbol so one bad ticker never aborts
+    a whole batch.
     """
-    if ticker is None:
-        ticker = resolve_ticker(symbol)
+    provider = provider or get_market_data_provider()
+    days = days or HISTORY_DAYS
 
-    os.makedirs("data", exist_ok=True)
-
-    df = yf.download(
-        ticker,
-        period="1y",
-        auto_adjust=True,
-        progress=False,
-    )
-
-    if df.empty:
-        raise ValueError(f"yfinance returned no price data for '{ticker}'.")
-
-    # Flatten MultiIndex columns - unchanged from the original script.
-    df.columns = df.columns.droplevel(1)
-
-    # Convert Date index into a normal column - unchanged from the original.
-    df = df.reset_index()
-
-    filename = f"data/{symbol.upper()}.csv"
-    df.to_csv(filename, index=False)
-
-    return filename
+    df = provider.get_price_history(symbol, days)
+    return save_price_history(symbol, df)
 
 
 if __name__ == "__main__":
-    # Running this file directly re-downloads price history for every
-    # stock we already track (discovered from data/, not a hardcoded
-    # list). To ADD a brand-new stock, use manage_stocks.py instead -
-    # this script only knows how to fetch, not which new symbols to add.
-    symbols = discover_known_symbols()
+    # Running this file directly re-downloads price history for every stock
+    # already in data/ (discovered from disk, never a hardcoded list). To ADD
+    # a new stock, use manage_stocks.py - this script only knows how to
+    # fetch, not which new symbols should exist.
+    provider = get_market_data_provider()
+    symbols = discover_symbols()
 
     if not symbols:
         print("No existing stocks found in data/ - nothing to download.")
@@ -58,7 +42,7 @@ if __name__ == "__main__":
     for symbol in symbols:
         print(f"\nDownloading {symbol}...")
         try:
-            fetch_price_history(symbol)
-            print(f"Saved data/{symbol}.csv")
+            path = fetch_price_history(symbol, provider=provider)
+            print(f"Saved {path}")
         except Exception as error:
             print(f"FAILED to download {symbol}: {error}")

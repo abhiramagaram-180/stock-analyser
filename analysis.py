@@ -1,43 +1,64 @@
+"""
+analysis.py - technical indicators computed from stored price history.
+
+This is the provider-agnostic half of the app: it takes a DataFrame of
+daily candles and returns numbers. It has no idea whether those candles
+came from yfinance or Zerodha, and it must stay that way.
+
+File loading is delegated to stock_store so paths, caching and malformed
+-file handling live in exactly one place.
+"""
+
+import math
+
 import pandas as pd
-import json
 
-from scoring import analyze_stock
+from stock_store import load_fundamentals, load_price_history
 
-def load_company_data(stock_name):
+# Re-exported under their original names so existing imports keep working.
+load_company_data = load_fundamentals
+load_stock_data = load_price_history
+
+
+def _clean(value):
     """
-    Load company fundamentals from JSON.
+    Converts a pandas/numpy number into a plain Python float, turning NaN
+    and infinity into None.
+
+    This matters more than it looks. A stock with fewer than 50 rows of
+    history has no 50-day moving average, so MA50 is NaN. Passing NaN
+    through to the API produced literal `NaN` in the response body, which
+    is not valid JSON - the browser's JSON.parse() throws and the whole
+    stock detail page fails to load. Returning None (JSON `null`) instead
+    lets the UI show "not enough history" for that one field and render
+    everything else normally.
     """
-
-    with open(f"data/{stock_name}_info.json", "r") as file:
-        data = json.load(file)
-
-    return data
-
-def load_stock_data(stock_name):
-    """Load stock data from CSV and prepare it."""
-    df = pd.read_csv(f"data/{stock_name}.csv")
-
-    df["Date"] = pd.to_datetime(df["Date"])
-
-    numeric_columns = ["Open", "High", "Low", "Close", "Volume"]
-
-    for col in numeric_columns:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    df = df.dropna(subset=["Close"])
-
-    df = df.sort_values("Date")
-
-    return df
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
 
 
 def calculate_indicators(df):
-    """Calculate technical indicators."""
-    # 1. Moving Averages
+    """
+    Adds MA20/MA50/RSI/MACD columns to `df` (in place) and returns a dict of
+    the latest values.
+
+    Any indicator that can't be computed from the available history comes
+    back as None rather than NaN - see _clean above.
+    """
+    # 1. Moving averages. min_periods defaults to the window size, so these
+    #    are NaN until enough rows exist - which is correct, and now
+    #    surfaces as null instead of corrupting the response.
     df["MA20"] = df["Close"].rolling(window=20).mean()
     df["MA50"] = df["Close"].rolling(window=50).mean()
 
-    # 2. RSI Calculation
+    # 2. RSI
     delta = df["Close"].diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
@@ -45,44 +66,53 @@ def calculate_indicators(df):
     avg_gain = gain.rolling(window=14).mean()
     avg_loss = loss.rolling(window=14).mean()
 
-    rs = avg_gain / avg_loss
+    # A flat or purely-rising window makes avg_loss zero, and gain/0 is inf.
+    # Guard it so RSI saturates at 100 instead of producing infinity.
+    rs = avg_gain / avg_loss.replace(0, pd.NA)
     df["RSI"] = 100 - (100 / (1 + rs))
+    df.loc[(avg_loss == 0) & (avg_gain > 0), "RSI"] = 100.0
 
-    # --- STEP 1: MACD Calculation ---
+    # 3. MACD
     ema12 = df["Close"].ewm(span=12, adjust=False).mean()
     ema26 = df["Close"].ewm(span=26, adjust=False).mean()
 
     df["MACD"] = ema12 - ema26
     df["MACD_Signal"] = df["MACD"].ewm(span=9, adjust=False).mean()
-    # ---------------------------------
 
     latest = df.iloc[-1]
-    current_price = latest["Close"]
-    rsi = latest["RSI"]
 
-    # --- STEP 2: Extract Latest MACD Values ---
-    macd = latest["MACD"]
-    macd_signal = latest["MACD_Signal"]
+    current_price = _clean(latest["Close"])
+    ma20 = _clean(latest["MA20"])
+    ma50 = _clean(latest["MA50"])
+    rsi = _clean(latest["RSI"])
+    macd = _clean(latest["MACD"])
+    macd_signal = _clean(latest["MACD_Signal"])
 
-    # --- STEP 3: Interpret MACD Trend ---
-    if macd > macd_signal:
+    # MACD trend is only meaningful when both values exist.
+    if macd is None or macd_signal is None:
+        macd_trend = "Unknown"
+    elif macd > macd_signal:
         macd_trend = "Positive"
     else:
         macd_trend = "Negative"
 
-    # Overall MA Trend Logic
-    if current_price > latest["MA20"] and current_price > latest["MA50"]:
+    # Overall trend needs the price and BOTH moving averages. With less than
+    # 50 days of history this is genuinely unknown - previously the NaN
+    # comparisons silently returned False and it was reported as "Neutral",
+    # which looked like a real signal when it wasn't.
+    if current_price is None or ma20 is None or ma50 is None:
+        trend = "Unknown"
+    elif current_price > ma20 and current_price > ma50:
         trend = "Bullish"
-    elif current_price < latest["MA20"] and current_price < latest["MA50"]:
+    elif current_price < ma20 and current_price < ma50:
         trend = "Bearish"
     else:
         trend = "Neutral"
 
-    # --- STEP 4: Return Values ---
     return {
         "Current Price": current_price,
-        "MA20": latest["MA20"],
-        "MA50": latest["MA50"],
+        "MA20": ma20,
+        "MA50": ma50,
         "RSI": rsi,
         "MACD": macd,
         "MACD Signal": macd_signal,
@@ -91,134 +121,113 @@ def calculate_indicators(df):
     }
 
 
-def display_results(stock_name, indicators, company_data, analysis):
+def _format_number(value, prefix="", suffix="", decimals=2):
+    """Formats a value for the CLI report, or 'N/A' when it's missing."""
+    if value is None:
+        return "N/A"
+    return f"{prefix}{value:.{decimals}f}{suffix}"
 
+
+def display_results(stock_name, indicators, company_data, analysis):
+    """Prints a plain-text report for one stock (used by the CLI below)."""
     print("\n" + "=" * 60)
     print(stock_name)
     print("=" * 60)
 
     print("\nTECHNICAL ANALYSIS")
-
-    print(f"Current Price : ₹{indicators['Current Price']:.2f}")
-    print(f"20 DMA        : ₹{indicators['MA20']:.2f}")
-    print(f"50 DMA        : ₹{indicators['MA50']:.2f}")
-    print(f"RSI           : {indicators['RSI']:.2f}")
-    print(f"MACD          : {indicators['MACD']:.2f}")
-    print(f"MACD Signal   : {indicators['MACD Signal']:.2f}")
+    print(f"Current Price : {_format_number(indicators['Current Price'], prefix='Rs ')}")
+    print(f"20 DMA        : {_format_number(indicators['MA20'], prefix='Rs ')}")
+    print(f"50 DMA        : {_format_number(indicators['MA50'], prefix='Rs ')}")
+    print(f"RSI           : {_format_number(indicators['RSI'])}")
+    print(f"MACD          : {_format_number(indicators['MACD'])}")
+    print(f"MACD Signal   : {_format_number(indicators['MACD Signal'])}")
     print(f"MACD Momentum : {indicators['MACD Trend']}")
     print(f"Trend         : {indicators['Trend']}")
 
     print("\nFUNDAMENTAL ANALYSIS")
+    # .get() plus None-safe formatting throughout: a stock with partial
+    # fundamentals must still print a full report.
+    print(f"P/E Ratio      : {_format_number(company_data.get('PE Ratio'))}")
+    print(f"EPS            : {_format_number(company_data.get('EPS'), prefix='Rs ')}")
+    print(f"Dividend Yield : {_format_number(company_data.get('Dividend Yield'), suffix='%')}")
 
-    print(f"P/E Ratio      : {company_data['PE Ratio']:.2f}")
-    print(f"EPS            : ₹{company_data['EPS']:.2f}")
-    print(f"Dividend Yield : {company_data['Dividend Yield']:.2f}%")
+    revenue_growth = company_data.get("Revenue Growth")
+    earnings_growth = company_data.get("Earnings Growth")
+    roe = company_data.get("ROE")
 
     print(
-    f"Revenue Growth : "
-    f"{company_data['Revenue Growth'] * 100:.2f}%"
+        "Revenue Growth : "
+        f"{_format_number(revenue_growth * 100 if revenue_growth is not None else None, suffix='%')}"
     )
-
     print(
-        f"Earnings Growth: "
-        f"{company_data['Earnings Growth'] * 100:.2f}%"
+        "Earnings Growth: "
+        f"{_format_number(earnings_growth * 100 if earnings_growth is not None else None, suffix='%')}"
     )
-
-    if company_data["ROE"] is not None:
-        print(
-            f"ROE            : "
-            f"{company_data['ROE'] * 100:.2f}%"
-        )
-    else:
-        print("ROE            : N/A")
-
-    if company_data["Debt to Equity"] is not None:
-        print(
-            f"Debt/Equity    : "
-            f"{company_data['Debt to Equity']:.2f}"
-        )
-    else:
-        print("Debt/Equity    : N/A")
-
-    
-
-    print(f"Sector         : {company_data['Sector']}")
-    print(f"52 Week High   : ₹{company_data['52 Week High']:.2f}")
-    print(f"52 Week Low    : ₹{company_data['52 Week Low']:.2f}")
+    print(f"ROE            : {_format_number(roe * 100 if roe is not None else None, suffix='%')}")
+    print(f"Debt/Equity    : {_format_number(company_data.get('Debt to Equity'))}")
+    print(f"Sector         : {company_data.get('Sector') or 'N/A'}")
+    print(f"52 Week High   : {_format_number(company_data.get('52 Week High'), prefix='Rs ')}")
+    print(f"52 Week Low    : {_format_number(company_data.get('52 Week Low'), prefix='Rs ')}")
 
     print("\nASSESSMENT")
-
     print(f"Technical     : {analysis['Technical']['Assessment']}")
     print(f"Momentum      : {analysis['Momentum']['Assessment']}")
     print(f"Valuation     : {analysis['Valuation']['Assessment']}")
     print(
-        f"Fundamentals  : "
-        f"{analysis['Fundamentals']['Assessment']} "
-        f"{analysis['Fundamentals']['Score']} / "
-        f"{analysis['Fundamentals']['Max Score']}"
+        f"Fundamentals  : {analysis['Fundamentals']['Assessment']} "
+        f"{analysis['Fundamentals']['Score']} / {analysis['Fundamentals']['Max Score']}"
     )
-
     print(
-        f"Overall       : "
-        f"{analysis['Overall']['Label']} "
+        f"Overall       : {analysis['Overall']['Label']} "
         f"{analysis['Overall']['Score']:.1f}/10"
     )
 
     print("\nWHY THIS RATING?")
-
     for reason in analysis["Overall"]["Reasons"]:
-        print(f"• {reason}")
-
-    print("\nKEY DETAILS")
-
-    print(
-        f"• RSI: {indicators['RSI']:.2f} "
-        f"({analysis['Momentum']['Assessment']} momentum)"
-    )
-
-    print(
-        f"• P/E: {company_data['PE Ratio']:.2f} "
-        f"({analysis['Valuation']['Assessment']})"
-    )
-
-    print(f"• Trend: {indicators['Trend']}")
+        print(f"- {reason}")
 
     if analysis["Warnings"]:
-
         print("\nTHINGS TO WATCH")
-
         for warning in analysis["Warnings"]:
-            print(f"• {warning}")
+            print(f"- {warning}")
+
 
 if __name__ == "__main__":
-    # This block only runs when you execute `python analysis.py` directly.
-    # It does NOT run when another file (like the FastAPI app) imports
-    # functions from this module - which is what lets api/main.py reuse
-    # load_stock_data / load_company_data / calculate_indicators without
-    # re-running this whole demo loop on every server start.
-    stocks = ["RELIANCE", "TCS", "INFY", "HDFCBANK"]
+    # Only runs on `python analysis.py`, never on import - which is what
+    # lets api/main.py reuse the functions above without triggering this.
+    #
+    # Stocks come from data/ (the same discovery the API uses), NOT from a
+    # hardcoded list - a hardcoded one here would silently go stale every
+    # time the universe changed.
+    import argparse
 
-    for stock in stocks:
+    from scoring import analyze_stock
+    from stock_store import discover_symbols, has_complete_data
 
-        df = load_stock_data(stock)
+    parser = argparse.ArgumentParser(description="Print an analysis report for stored stocks.")
+    parser.add_argument(
+        "symbols",
+        nargs="*",
+        help="Symbols to report on. Defaults to every stock in data/.",
+    )
+    args = parser.parse_args()
 
-        indicators = calculate_indicators(df)
+    selected = [symbol.upper() for symbol in args.symbols] or discover_symbols()
 
-        company_data = load_company_data(stock)
+    if not selected:
+        print("No stocks found in data/. Add one with: python manage_stocks.py add TCS")
 
-        analysis = analyze_stock(
-            indicators,
-            company_data
-        )
+    for stock in selected:
+        if not has_complete_data(stock):
+            print(f"\nSkipping {stock}: missing price history or fundamentals.")
+            continue
 
-        display_results(
-            stock,
-            indicators,
-            company_data,
-            analysis
-        )
-
-
-
-
-
+        try:
+            df = load_stock_data(stock)
+            indicators = calculate_indicators(df)
+            company_data = load_company_data(stock)
+            analysis = analyze_stock(indicators, company_data)
+            display_results(stock, indicators, company_data, analysis)
+        except Exception as error:
+            # One unreadable stock must not stop the rest of the report.
+            print(f"\nFAILED to analyse {stock}: {error}")

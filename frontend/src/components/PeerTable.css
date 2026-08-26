@@ -63,3 +63,31 @@
   color: var(--accent-green);
   font-weight: 600;
 }
+
+/* Symbol above company name, so the first column stays narrow instead of
+   forcing the table sideways with "TCS · Tata Consultancy Services Ltd."
+   on one line. */
+.peer-table-symbol {
+  display: block;
+  font-weight: 600;
+}
+
+.peer-table-name {
+  display: block;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 1px;
+}
+
+/* Numeric columns line up on the decimal point, which makes the table far
+   easier to scan down. */
+.peer-table td:not(:first-child),
+.peer-table th:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.peer-table th:not(:first-child) .peer-table-sort-btn {
+  width: 100%;
+  text-align: right;
+}

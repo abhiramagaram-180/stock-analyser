@@ -26,31 +26,31 @@
   text-transform: uppercase;
 }
 
-.market-cap-symbol {
-  font-size: 20px;
+/* The stock count is the card's headline now, so it carries the weight the
+   symbol used to. Tabular figures keep the three cards visually aligned
+   even when the counts have different digit widths. */
+.market-cap-count {
+  font-size: 30px;
   font-weight: 700;
   margin-top: var(--space-2);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 
-.market-cap-price {
-  font-size: 15px;
+.market-cap-count-label {
+  font-size: 13px;
   color: var(--text-secondary);
   margin-top: 2px;
 }
 
-.market-cap-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: var(--space-4);
+/* An empty tier is dimmed but still clickable - it's a real state, not a
+   broken one, and the category page explains it further. */
+.market-cap-card-empty .market-cap-count {
+  color: var(--text-tertiary);
 }
 
-.market-cap-rating {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.market-cap-score {
+.market-cap-empty-hint {
   font-size: 12px;
   color: var(--text-tertiary);
+  margin-top: var(--space-3);
 }

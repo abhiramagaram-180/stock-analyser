@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import RatingSummary from '../components/RatingSummary.jsx';
 import AnalysisSection from '../components/AnalysisSection.jsx';
 import WarningList from '../components/WarningList.jsx';
@@ -6,359 +6,88 @@ import StockChart from '../components/StockChart.jsx';
 import RoeComparisonChart from '../components/RoeComparisonChart.jsx';
 import PeerTable from '../components/PeerTable.jsx';
 import SectorComparison from '../components/SectorComparison.jsx';
-import { ratingColorVar } from '../utils/ratingStyles';
-import { stocksData, peerDataBySector, sectorAverages } from '../data/mockData.js';
+import { EmptyState, ErrorState, LoadingSkeleton } from '../components/StateMessage.jsx';
+import { ratingColorVar, isRealRating } from '../utils/ratingStyles';
+import {
+  EMPTY,
+  formatCurrency,
+  formatDate,
+  formatMarketCap,
+  formatNumber,
+  formatPercent,
+} from '../utils/format.js';
+import { fetchStockAnalysis, fetchStockChart, fetchStockPeers } from '../api.js';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
-
-// Rounds to 2 decimal places while keeping it a number (not a string),
-// so existing JSX like {stock.technicalDetails.dma20} still just works.
-function round2(value) {
-  if (value === null || value === undefined) return value;
-  return Math.round(value * 100) / 100;
-}
-
-// Converts one GET /api/stocks/{symbol} response into the flat shape
-// PeerTable.jsx and RoeComparisonChart.jsx already expect:
-// { symbol, name, price, pe, roe, debtEquity, revenueGrowth, earningsGrowth, dividendYield }
-// Uses the exact same unit conversions as normalizeApiStock below (the
-// backend returns roe/growth as raw fractions, e.g. 0.139 -> we show 13.9).
-function apiDataToPeer(apiData) {
-  return {
-    symbol: apiData.symbol,
-    name: apiData.name,
-    price: apiData.current_price,
-    pe: apiData.pe_ratio,
-    roe: apiData.roe != null ? round2(apiData.roe * 100) : null,
-    debtEquity: apiData.debt_to_equity,
-    revenueGrowth: apiData.revenue_growth != null ? round2(apiData.revenue_growth * 100) : null,
-    earningsGrowth: apiData.earnings_growth != null ? round2(apiData.earnings_growth * 100) : null,
-    dividendYield: apiData.dividend_yield,
-  };
-}
-
-// Average of whatever non-null numbers are present. Returns null if there
-// are none, rather than NaN - so SectorComparison never has to deal with
-// "NaN%" on screen.
-function average(values) {
-  const nums = values.filter((v) => v !== null && v !== undefined);
-  if (nums.length === 0) return null;
-  return round2(nums.reduce((sum, v) => sum + v, 0) / nums.length);
-}
-
-// Computes { pe, roe } sector averages from a live peer list - the same
-// two fields SectorComparison currently reads from mockData.js's
-// sectorAverages, just computed from whatever real peers exist instead
-// of a hand-picked constant.
-function computeSectorAverage(peers) {
-  return {
-    pe: average(peers.map((p) => p.pe)),
-    roe: average(peers.map((p) => p.roe)),
-  };
-}
-
-// ----------------------------------------------------------------------------
-// normalizeApiStock
-// ----------------------------------------------------------------------------
-// This is the ONE place that knows about the API's flat, snake_case shape
-// (current_price, overall_rating, technical_assessment, ...). It converts
-// that into the same nested shape mockData.js already uses (stock.price,
-// stock.rating, stock.summary.technical, stock.technicalDetails, ...) so
-// every child component below (RatingSummary, AnalysisSection, etc.) can
-// stay completely unchanged - they don't know or care whether the data
-// underneath came from mockData.js or the live API.
+// The full detail page for one stock.
 //
-// `mockStock` is passed in as a source for anything the API doesn't
-// return yet (chartData, ratingReasons as a fallback, warnings as a
-// fallback) plus display fields like marketCap that aren't part of this
-// integration.
-function normalizeApiStock(apiData, mockStock) {
-  return {
-    // name/sector come from the live API when available - mockStock is
-    // only a fallback.
-    name: apiData.name ?? mockStock?.name ?? apiData.symbol,
-    sector: apiData.sector ?? mockStock?.sector,
-
-    // marketCap is the CATEGORY LABEL ("Large Cap") the existing UI
-    // displays ({stock.sector} · {stock.marketCap} below). Now live:
-    // the API's market_cap_category comes from AMFI's official
-    // classification (see api/main.py), looked up by NSE symbol - no
-    // threshold math happens here in React. Falls back to mockData.js
-    // only if the API omits it (e.g. this symbol isn't in AMFI's data
-    // yet) or the request fails entirely.
-    marketCap: apiData.market_cap_category ?? mockStock?.marketCap,
-
-    // The raw rupee number from the backend (company_data.py's
-    // "Market Cap" -> API's "market_cap"). A DIFFERENT concept from
-    // marketCap above - this is the current/raw figure, not AMFI's
-    // 6-month average, and not used for classification. Not rendered
-    // anywhere yet - just plumbed through so it's available where
-    // needed. mockData.js never had a raw number, so there's nothing
-    // meaningful to fall back to beyond null.
-    marketCapValue: apiData.market_cap ?? null,
-
-    symbol: apiData.symbol,
-    price: apiData.current_price,
-    rating: apiData.overall_rating,
-    score: apiData.overall_score,
-
-    summary: {
-      technical: apiData.technical_assessment,
-      momentum: apiData.momentum_assessment,
-      valuation: apiData.valuation_assessment,
-      fundamentals: apiData.fundamentals_assessment,
-    },
-
-    technicalDetails: {
-      dma20: round2(apiData.ma20),
-      dma50: round2(apiData.ma50),
-      // The API doesn't send these booleans directly, but we already have
-      // everything needed to work them out on the frontend.
-      aboveDma20: apiData.current_price > apiData.ma20,
-      aboveDma50: apiData.current_price > apiData.ma50,
-      trend: apiData.trend,
-    },
-
-    momentumDetails: {
-      rsi: round2(apiData.rsi),
-      // NOTE: the existing UI's "MACD" row expects a label like "Positive"/
-      // "Negative" (see mockData.js), not the raw MACD number - so this
-      // maps from macd_trend, not macd.
-      macd: apiData.macd_trend,
-    },
-
-    valuationDetails: {
-      pe: apiData.pe_ratio,
-      assessment: apiData.valuation_assessment,
-    },
-
-    fundamentalDetails: {
-      eps: apiData.eps,
-      // company_data.py stores growth/ROE as raw fractions (0.139), but
-      // the existing UI expects whole percentages (13.9) since it just
-      // appends a "%" - so we convert here, once, in this one spot.
-      revenueGrowth: round2(apiData.revenue_growth * 100),
-      earningsGrowth: round2(apiData.earnings_growth * 100),
-      roe: round2(apiData.roe * 100),
-      debtEquity: apiData.debt_to_equity,
-      dividendYield: apiData.dividend_yield,
-    },
-
-    // The API already returns "Why this rating" / warnings text, so prefer
-    // those - but fall back to mock data if the API ever returns an empty
-    // list (e.g. for a stock with no warnings to show).
-    ratingReasons: apiData.reasons?.length ? apiData.reasons : mockStock?.ratingReasons,
-    warnings: apiData.warnings?.length ? apiData.warnings : mockStock?.warnings,
-  };
-}
-
-// The full detail page for one stock. `symbol` (e.g. "TCS") is passed in
-// from App.jsx.
+// Three independent requests run in parallel, each rendering as soon as it
+// lands rather than blocking the others:
 //
-// This component fetches live data from the FastAPI backend:
-//   - GET /api/stocks/{symbol}         -> main analysis
-//   - GET /api/stocks/{symbol}/chart   -> price chart
-//   - GET /api/stocks + GET /api/stocks/{symbol} for each -> peer comparison
-// mockData.js is still used as a fallback wherever a live fetch fails, so
-// the app keeps working even if the backend isn't running.
+//   /api/stocks/{symbol}        -> the analysis (drives the whole page)
+//   /api/stocks/{symbol}/chart  -> the price chart
+//   /api/stocks/{symbol}/peers  -> peers + sector averages
+//
+// The peers request used to be an N+1: fetch the whole stock list, filter
+// by sector, then fetch a full analysis for every peer - roughly four extra
+// round trips for a three-stock sector, and far worse in a big one. The
+// backend now computes all of it in a single endpoint from data it has
+// already cached, so this is one request no matter how large the sector is.
+//
+// There is no mock-data fallback anywhere on this page. If a fetch fails,
+// the page says so.
 function StockDetail({ symbol, onBack }) {
-  const mockStock = stocksData[symbol];
+  const [stock, setStock] = useState(null);
+  const [stockError, setStockError] = useState(null);
 
-  const [stock, setStock] = useState(mockStock ?? null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState(null);
+  const [chartData, setChartData] = useState(null);
+  const [chartError, setChartError] = useState(null);
 
-  // The price chart is fetched independently from GET /api/stocks/{symbol}/chart.
-  // Starts out showing mock chart data until the real fetch resolves.
-  const [chartData, setChartData] = useState(mockStock?.chartData ?? null);
+  const [peerData, setPeerData] = useState(null);
+  const [peerError, setPeerError] = useState(null);
 
-  // Peer comparison (PeerTable + RoeComparisonChart + SectorComparison)
-  // is fetched independently too, since it depends on knowing the stock's
-  // LIVE sector first. Unlike chartData, we deliberately start these as
-  // null (not the mock values) and gate rendering on isPeersLoading -
-  // showing mock peers for a possibly-different live sector while we
-  // wait would be actively misleading, not just "temporarily stale".
-  const [peers, setPeers] = useState(null);
-  const [sectorAvg, setSectorAvg] = useState(null);
-  const [isPeersLoading, setIsPeersLoading] = useState(true);
+  const [reloadToken, setReloadToken] = useState(0);
+  const reload = useCallback(() => setReloadToken((token) => token + 1), []);
 
   useEffect(() => {
-    // No manual reset of isLoading/errorMessage here: App.jsx always fully
-    // unmounts Home/Category and mounts a fresh StockDetail to view a
-    // different symbol (see App.jsx), so this effect only ever runs once
-    // per mount, when isLoading/errorMessage already hold their initial
-    // values (true / null).
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
 
-    // `cancelled` guards against setting state after the component has
-    // moved on to a different symbol (or unmounted) before the fetch
-    // finishes - a common React data-fetching gotcha.
-    let cancelled = false;
+    // Reset is not needed here: App.jsx mounts a fresh StockDetail for each
+    // symbol, so state always starts at its initial values.
+    fetchStockAnalysis(symbol, options)
+      .then((data) => {
+        setStock(data);
+        setStockError(null);
+      })
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        setStockError(error);
+      });
 
-    async function fetchStock() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/stocks/${symbol}`);
+    fetchStockChart(symbol, options)
+      .then((data) => {
+        setChartData(data);
+        setChartError(null);
+      })
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        setChartError(error);
+      });
 
-        if (!response.ok) {
-          throw new Error(`API returned status ${response.status}`);
-        }
+    fetchStockPeers(symbol, options)
+      .then((data) => {
+        setPeerData(data);
+        setPeerError(null);
+      })
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        setPeerError(error);
+      });
 
-        const apiData = await response.json();
+    return () => controller.abort();
+  }, [symbol, reloadToken]);
 
-        if (!cancelled) {
-          setStock(normalizeApiStock(apiData, mockStock));
-          setIsLoading(false);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error('Failed to fetch stock data from API:', error);
-          setErrorMessage(
-            "Couldn't reach the live analysis API - showing saved demo data instead."
-          );
-          // Fall back to mock data so the prototype still works even if
-          // the backend isn't running.
-          setStock(mockStock ?? null);
-          setIsLoading(false);
-        }
-      }
-    }
-
-    fetchStock();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [symbol, mockStock]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function fetchChart() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/stocks/${symbol}/chart`);
-
-        if (!response.ok) {
-          throw new Error(`Chart API returned status ${response.status}`);
-        }
-
-        const chartJson = await response.json();
-
-        if (!cancelled) {
-          setChartData(chartJson);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error('Failed to fetch chart data from API:', error);
-          // Quietly fall back to mock chart data - the main error banner
-          // above already tells the person when live data isn't reachable,
-          // so this doesn't need a second one.
-          setChartData(mockStock?.chartData ?? null);
-        }
-      }
-    }
-
-    fetchChart();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [symbol, mockStock]);
-
-  useEffect(() => {
-    // Wait until the main stock fetch has finished, so we know the LIVE
-    // sector (not a possibly-different mock sector) before looking for
-    // sector-mates. `stock` is read via closure below rather than added
-    // to the dependency array, since we only want this to re-run when
-    // loading settles for a (possibly new) symbol - not on every
-    // in-between setStock call.
-    if (isLoading || !stock) {
-      return undefined;
-    }
-
-    // No manual reset of isPeersLoading here, for the same reason as the
-    // main fetch effect above: this effect only runs once per mount (when
-    // isLoading first settles to false), when isPeersLoading already holds
-    // its initial value (true).
-
-    let cancelled = false;
-
-    async function fetchPeers() {
-      const mockPeers = peerDataBySector[stock.sector];
-      const mockAvg = sectorAverages[stock.sector];
-
-      try {
-        // Step 1: find which backend-supported stocks share this sector.
-        // Reuses GET /api/stocks - no new endpoint, no duplicated logic.
-        const listResponse = await fetch(`${API_BASE_URL}/api/stocks`);
-
-        if (!listResponse.ok) {
-          throw new Error(`API returned status ${listResponse.status}`);
-        }
-
-        const allStocks = await listResponse.json();
-        const sectorSymbols = allStocks
-          .filter((s) => s.sector === stock.sector)
-          .map((s) => s.symbol);
-
-        if (sectorSymbols.length === 0) {
-          throw new Error(`No live peers found for sector "${stock.sector}".`);
-        }
-
-        // Step 2: fetch each peer's full analysis via the existing
-        // per-stock endpoint (same one this page already uses for its
-        // own data) - reused, not duplicated.
-        //
-        // Promise.allSettled (not Promise.all): if one peer's request
-        // fails, the others that succeeded can still be shown live. We
-        // only fall back entirely to mock data if ALL of them fail.
-        const results = await Promise.allSettled(
-          sectorSymbols.map((sym) =>
-            fetch(`${API_BASE_URL}/api/stocks/${sym}`).then((res) => {
-              if (!res.ok) {
-                throw new Error(`API returned status ${res.status} for ${sym}`);
-              }
-              return res.json();
-            })
-          )
-        );
-
-        const livePeers = results
-          .filter((result) => result.status === 'fulfilled')
-          .map((result) => apiDataToPeer(result.value));
-
-        const failedCount = results.filter((result) => result.status === 'rejected').length;
-        if (failedCount > 0) {
-          console.error(`${failedCount} of ${results.length} peer requests failed; showing the rest live.`);
-        }
-
-        if (livePeers.length === 0) {
-          // Every single peer request failed - nothing live to show.
-          throw new Error('All peer requests failed.');
-        }
-
-        if (!cancelled) {
-          setPeers(livePeers);
-          setSectorAvg(computeSectorAverage(livePeers));
-          setIsPeersLoading(false);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error('Failed to fetch live peer data:', error);
-          // Fall back to mock peer data entirely, same fallback
-          // philosophy used everywhere else in this app.
-          setPeers(mockPeers ?? null);
-          setSectorAvg(mockAvg ?? null);
-          setIsPeersLoading(false);
-        }
-      }
-    }
-
-    fetchPeers();
-
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, isLoading]);
+  const isLoading = !stock && !stockError;
 
   if (isLoading) {
     return (
@@ -366,24 +95,48 @@ function StockDetail({ symbol, onBack }) {
         <button type="button" className="back-button" onClick={onBack}>
           ← Back
         </button>
-        <p className="empty-state">Loading...</p>
+        <LoadingSkeleton rows={5} height={80} />
       </div>
     );
   }
 
-  if (!stock) {
+  if (stockError) {
+    const notFound = stockError.status === 404;
     return (
       <div className="page fade-in">
         <button type="button" className="back-button" onClick={onBack}>
           ← Back
         </button>
-        {errorMessage && <p className="empty-state">{errorMessage}</p>}
-        <p className="empty-state">Couldn't find data for "{symbol}".</p>
+        {notFound ? (
+          <EmptyState
+            title={`No data for “${symbol}” yet.`}
+            hint={`Add it with: python manage_stocks.py add ${symbol}`}
+          />
+        ) : (
+          <ErrorState
+            title={`Couldn't load ${symbol}`}
+            message={stockError.message}
+            onRetry={reload}
+          />
+        )}
       </div>
     );
   }
 
-  const hasFullAnalysis = stock.technicalDetails && stock.momentumDetails && stock.valuationDetails && stock.fundamentalDetails;
+  const peers = peerData?.peers ?? [];
+  const sectorAvg = peerData?.sector_average ?? null;
+  const showRatingScore = isRealRating(stock.overall_rating);
+
+  // Below this, the score is built on less than half the analysis, so the
+  // page says so rather than presenting it as a settled verdict.
+  const lowConfidence = stock.confidence !== null && stock.confidence < 1;
+
+  const summary = {
+    technical: stock.technical_assessment,
+    momentum: stock.momentum_assessment,
+    valuation: stock.valuation_assessment,
+    fundamentals: stock.fundamentals_assessment,
+  };
 
   return (
     <div className="page fade-in">
@@ -391,155 +144,203 @@ function StockDetail({ symbol, onBack }) {
         ← Back
       </button>
 
-      {/* If the API request failed, we're showing mock data - say so clearly
-          instead of pretending everything is live. */}
-      {errorMessage && <p className="empty-state">{errorMessage}</p>}
-
-      {/* ---------- Header: symbol, name, sector, price, rating ---------- */}
+      {/* ---------- Header ---------- */}
       <div className="detail-header">
         <h1 className="detail-symbol">{stock.symbol}</h1>
         <div className="detail-name">{stock.name}</div>
         <div className="detail-meta">
-          {stock.sector} · {stock.marketCap}
+          {[stock.sector, stock.market_cap_category].filter(Boolean).join(' · ') || EMPTY}
         </div>
 
-        <div className="detail-price">₹{stock.price.toFixed(2)}</div>
+        <div className="detail-price">{formatCurrency(stock.current_price)}</div>
 
         <div className="detail-rating-row">
-          <span className="detail-rating" style={{ color: ratingColorVar(stock.rating) }}>
-            {stock.rating}
+          <span className="detail-rating" style={{ color: ratingColorVar(stock.overall_rating) }}>
+            {stock.overall_rating}
           </span>
-          <span className="detail-score">{stock.score.toFixed(1)} / 10</span>
+          {/* Hidden for "Insufficient Data" - printing a number next to it
+              would imply a confidence the data doesn't support. */}
+          {showRatingScore && (
+            <span className="detail-score">{formatNumber(stock.overall_score, 1)} / 10</span>
+          )}
+        </div>
+
+        {/* Always say when the data is from, so the user is never guessing
+            whether they're looking at today's numbers or last month's. */}
+        <div className="detail-asof">
+          Data as of {formatDate(stock.as_of)} · {stock.history_days} trading days
         </div>
       </div>
 
-      {/* ---------- Compact 4-item summary ---------- */}
-      {stock.summary && <RatingSummary summary={stock.summary} />}
-
-      {/* ---------- Expandable analysis sections ---------- */}
-      {hasFullAnalysis && (
-        <div className="analysis-list">
-          <AnalysisSection title="Technical" value={stock.summary.technical}>
-            <div className="detail-row">
-              <span>20 DMA</span>
-              <span>₹{stock.technicalDetails.dma20}</span>
-            </div>
-            <div className="detail-row">
-              <span>50 DMA</span>
-              <span>₹{stock.technicalDetails.dma50}</span>
-            </div>
-            <div className="detail-row">
-              <span>Price above 20 DMA</span>
-              <span>{stock.technicalDetails.aboveDma20 ? '✓' : '✗'}</span>
-            </div>
-            <div className="detail-row">
-              <span>Price above 50 DMA</span>
-              <span>{stock.technicalDetails.aboveDma50 ? '✓' : '✗'}</span>
-            </div>
-            <div className="detail-row">
-              <span>Overall trend</span>
-              <span>{stock.technicalDetails.trend}</span>
-            </div>
-          </AnalysisSection>
-
-          <AnalysisSection title="Momentum" value={stock.summary.momentum}>
-            <div className="detail-row">
-              <span>RSI</span>
-              <span>{stock.momentumDetails.rsi}</span>
-            </div>
-            <div className="detail-row">
-              <span>MACD</span>
-              <span>{stock.momentumDetails.macd}</span>
-            </div>
-          </AnalysisSection>
-
-          <AnalysisSection title="Valuation" value={stock.summary.valuation}>
-            <div className="detail-row">
-              <span>P/E</span>
-              <span>{stock.valuationDetails.pe}</span>
-            </div>
-            <div className="detail-row">
-              <span>Assessment</span>
-              <span>{stock.valuationDetails.assessment}</span>
-            </div>
-          </AnalysisSection>
-
-          <AnalysisSection title="Fundamentals" value={stock.summary.fundamentals}>
-            <div className="detail-row">
-              <span>EPS</span>
-              <span>₹{stock.fundamentalDetails.eps}</span>
-            </div>
-            <div className="detail-row">
-              <span>Revenue Growth</span>
-              <span>{stock.fundamentalDetails.revenueGrowth}%</span>
-            </div>
-            <div className="detail-row">
-              <span>Earnings Growth</span>
-              <span>{stock.fundamentalDetails.earningsGrowth}%</span>
-            </div>
-            <div className="detail-row">
-              <span>ROE</span>
-              <span>{stock.fundamentalDetails.roe}%</span>
-            </div>
-            <div className="detail-row">
-              <span>Debt/Equity</span>
-              <span>{stock.fundamentalDetails.debtEquity}</span>
-            </div>
-            <div className="detail-row">
-              <span>Dividend Yield</span>
-              <span>{stock.fundamentalDetails.dividendYield}%</span>
-            </div>
-          </AnalysisSection>
+      {lowConfidence && (
+        <div className="detail-confidence-note">
+          Some data was unavailable for this stock, so parts of the analysis below
+          are incomplete.
         </div>
       )}
 
-      {/* ---------- Why this rating / things to watch ---------- */}
-      {stock.ratingReasons && (
-        <WarningList title="Why This Rating?" items={stock.ratingReasons} variant="positive" />
+      {/* ---------- Summary ---------- */}
+      <RatingSummary summary={summary} />
+
+      {/* ---------- Expandable analysis ---------- */}
+      <div className="analysis-list">
+        <AnalysisSection title="Technical" value={stock.technical_assessment}>
+          <div className="detail-row">
+            <span>20 DMA</span>
+            <span>{formatCurrency(stock.ma20)}</span>
+          </div>
+          <div className="detail-row">
+            <span>50 DMA</span>
+            <span>{formatCurrency(stock.ma50)}</span>
+          </div>
+          <div className="detail-row">
+            <span>Price above 20 DMA</span>
+            <span>
+              {stock.ma20 == null ? EMPTY : stock.current_price > stock.ma20 ? '✓' : '✗'}
+            </span>
+          </div>
+          <div className="detail-row">
+            <span>Price above 50 DMA</span>
+            <span>
+              {stock.ma50 == null ? EMPTY : stock.current_price > stock.ma50 ? '✓' : '✗'}
+            </span>
+          </div>
+          <div className="detail-row">
+            <span>Overall trend</span>
+            <span>{stock.trend}</span>
+          </div>
+        </AnalysisSection>
+
+        <AnalysisSection title="Momentum" value={stock.momentum_assessment}>
+          <div className="detail-row">
+            <span>RSI</span>
+            <span>{formatNumber(stock.rsi)}</span>
+          </div>
+          <div className="detail-row">
+            <span>MACD</span>
+            <span>{stock.macd_trend}</span>
+          </div>
+        </AnalysisSection>
+
+        <AnalysisSection title="Valuation" value={stock.valuation_assessment}>
+          <div className="detail-row">
+            <span>P/E</span>
+            <span>{formatNumber(stock.pe_ratio)}</span>
+          </div>
+          <div className="detail-row">
+            <span>Market cap</span>
+            <span>{formatMarketCap(stock.market_cap)}</span>
+          </div>
+          <div className="detail-row">
+            <span>52-week range</span>
+            <span>
+              {stock.week_52_low == null && stock.week_52_high == null
+                ? EMPTY
+                : `${formatCurrency(stock.week_52_low)} – ${formatCurrency(stock.week_52_high)}`}
+            </span>
+          </div>
+          <div className="detail-row">
+            <span>Position in range</span>
+            <span>{stock.price_position_assessment}</span>
+          </div>
+        </AnalysisSection>
+
+        <AnalysisSection title="Fundamentals" value={stock.fundamentals_assessment}>
+          <div className="detail-row">
+            <span>EPS</span>
+            <span>{formatCurrency(stock.eps)}</span>
+          </div>
+          <div className="detail-row">
+            <span>Revenue growth</span>
+            <span>
+              {stock.revenue_growth == null ? EMPTY : formatPercent(stock.revenue_growth * 100)}
+            </span>
+          </div>
+          <div className="detail-row">
+            <span>Earnings growth</span>
+            <span>
+              {stock.earnings_growth == null ? EMPTY : formatPercent(stock.earnings_growth * 100)}
+            </span>
+          </div>
+          <div className="detail-row">
+            <span>ROE</span>
+            <span>{stock.roe == null ? EMPTY : formatPercent(stock.roe * 100)}</span>
+          </div>
+          <div className="detail-row">
+            <span>Debt/Equity</span>
+            <span>{formatNumber(stock.debt_to_equity)}</span>
+          </div>
+          <div className="detail-row">
+            <span>Dividend yield</span>
+            <span>{formatPercent(stock.dividend_yield, 2)}</span>
+          </div>
+        </AnalysisSection>
+      </div>
+
+      {/* ---------- Reasons / warnings ---------- */}
+      {stock.reasons?.length > 0 && (
+        <WarningList title="Why This Rating?" items={stock.reasons} variant="positive" />
       )}
-      {stock.warnings && stock.warnings.length > 0 && (
+      {stock.warnings?.length > 0 && (
         <WarningList title="Things To Watch" items={stock.warnings} variant="warning" />
       )}
 
-      {/* ---------- Price chart ---------- */}
-      {chartData && (
-        <>
-          <div className="section-heading">Price Chart</div>
-          <StockChart chartData={chartData} />
-        </>
+      {/* ---------- Chart ---------- */}
+      <div className="section-heading">Price Chart</div>
+      {chartError && (
+        <ErrorState title="Chart unavailable" message={chartError.message} onRetry={reload} />
+      )}
+      {!chartError && !chartData && <LoadingSkeleton rows={1} height={280} />}
+      {!chartError && chartData && <StockChart chartData={chartData} />}
+
+      {/* ---------- Peers ---------- */}
+      <div className="section-heading">Sector Comparison</div>
+
+      {peerError && (
+        <ErrorState title="Peer data unavailable" message={peerError.message} onRetry={reload} />
       )}
 
-      {/* ---------- Peer ROE chart + sortable peer table ---------- */}
-      {!isPeersLoading && peers && peers.length > 1 && (
+      {!peerError && !peerData && <LoadingSkeleton rows={2} height={120} />}
+
+      {/* A stock with no sector, or the only stock in its sector, genuinely
+          has nothing to compare against - that's explained rather than
+          silently rendering nothing. */}
+      {!peerError && peerData && peers.length <= 1 && (
+        <EmptyState
+          title={
+            peerData.sector
+              ? `${stock.symbol} is the only ${peerData.sector} stock you're tracking.`
+              : 'No sector information available for this stock.'
+          }
+          hint={
+            peerData.sector
+              ? 'Add another stock in the same sector to compare them side by side.'
+              : undefined
+          }
+        />
+      )}
+
+      {!peerError && peers.length > 1 && (
         <>
-          <div className="section-heading">Peer ROE Comparison</div>
           <RoeComparisonChart peers={peers} activeSymbol={stock.symbol} />
-
-          <div className="section-heading">{stock.sector} Peers</div>
           <PeerTable peers={peers} activeSymbol={stock.symbol} />
+
+          {sectorAvg && (
+            <SectorComparison
+              sector={peerData.sector}
+              metrics={[
+                { label: 'P/E', stockValue: stock.pe_ratio, sectorAvg: sectorAvg.pe },
+                {
+                  label: 'ROE',
+                  stockValue: stock.roe == null ? null : Number((stock.roe * 100).toFixed(2)),
+                  sectorAvg: sectorAvg.roe,
+                  unit: '%',
+                },
+              ].filter((metric) => metric.stockValue != null && metric.sectorAvg != null)}
+            />
+          )}
         </>
       )}
-
-      {/* ---------- Sector comparison ---------- */}
-      {!isPeersLoading && sectorAvg && stock.valuationDetails && stock.fundamentalDetails && (() => {
-        // Only include a metric if both sides have a real number - avoids
-        // showing "null%" if every live peer happened to be missing a field.
-        const metrics = [
-          { label: 'P/E', stockValue: stock.valuationDetails.pe, sectorAvg: sectorAvg.pe },
-          { label: 'ROE', stockValue: stock.fundamentalDetails.roe, sectorAvg: sectorAvg.roe, unit: '%' },
-        ].filter((m) => m.stockValue != null && m.sectorAvg != null);
-
-        if (metrics.length === 0) {
-          return null;
-        }
-
-        return (
-          <>
-            <div className="section-heading">Sector Comparison</div>
-            <SectorComparison sector={stock.sector} metrics={metrics} />
-          </>
-        );
-      })()}
     </div>
   );
 }

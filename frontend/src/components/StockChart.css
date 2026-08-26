@@ -36,3 +36,20 @@
   color: var(--bg);
   font-weight: 600;
 }
+
+/* Shown when a range has no data (e.g. 5Y on a recently-listed stock),
+   instead of rendering empty axes that look like a bug. */
+.stock-chart-empty {
+  padding: var(--space-6) 0;
+  text-align: center;
+}
+
+/* Shown when a selected range (e.g. 5Y) has less history than it implies -
+   e.g. only 2 years of data exists, so "5Y" is silently showing 2 years.
+   Says so explicitly instead of letting the label imply more than what's
+   actually on screen. */
+.stock-chart-capped-note {
+  margin: 0 0 var(--space-3);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}

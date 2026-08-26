@@ -1,167 +1,187 @@
+"""
+api/main.py - the HTTP layer.
+
+This file's job is narrow on purpose: translate HTTP requests into calls on
+the existing analysis/scoring functions and shape the results into JSON. It
+contains no analysis logic and no knowledge of where market data comes from.
+
+Two things worth knowing about how it scales:
+
+1. /api/stocks never runs the analysis pipeline. It returns only cheap,
+   already-stored fields plus the latest close (read via a tail-read, not a
+   full CSV parse). Running indicators for every stock just to draw a list
+   is exactly what would break at a few hundred stocks.
+
+2. That list is cached against a signature of the data/ directory, so
+   repeated requests cost one stat() per file and nothing else. The cache
+   invalidates itself the moment any file is added, removed or rewritten -
+   so `manage_stocks.py update-all` is picked up with no restart.
+"""
+
 import json
-import pandas as pd
+import sys
 from pathlib import Path
+
+import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-# We reuse the existing functions instead of rewriting any analysis or
-# scoring logic. calculate_indicators() and analyze_stock() do all the
-# real work - this file's job is just to expose them over HTTP.
-from analysis import load_company_data, load_stock_data, calculate_indicators
-from scoring import analyze_stock
+# The project root must be importable regardless of where uvicorn was
+# launched from, so `import config` works whether you run it from the repo
+# root or anywhere else.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-app = FastAPI()
+from analysis import calculate_indicators  # noqa: E402
+from config import (  # noqa: E402
+    FRONTEND_ORIGINS,
+    MARKET_CAP_CLASSIFICATION_PATH,
+    MARKET_DATA_PROVIDER,
+)
+from providers import (  # noqa: E402
+    ProviderNotConfigured,
+    get_fundamentals_provider,
+    get_market_data_provider,
+)
+from scoring import analyze_stock  # noqa: E402
+from stock_store import (  # noqa: E402
+    DATA_DIR,
+    DataFileError,
+    discover_symbols,
+    is_price_file_valid,
+    latest_close,
+    load_fundamentals,
+    load_price_history,
+)
 
-# ----------------------------------------------------------------------------
-# Market-cap classification (Large/Mid/Small Cap)
-# ----------------------------------------------------------------------------
-# Loaded ONCE at import time, not per-request - this file has ~2,300
-# entries (one per NSE-listed company in AMFI's dataset that actually has
-# an NSE symbol), so re-reading it on every request would be wasteful.
-#
-# This is a lookup TABLE, not our stock universe: it maps any NSE symbol
-# AMFI classified to a category. Our app's actual stock universe is still
-# whatever has a data/{SYMBOL}.csv + data/{SYMBOL}_info.json pair - see
-# list_stocks() below. A stock existing in this classification file does
-# NOT make it appear in /api/stocks.
-#
-# Source: AMFI's "Average Market Capitalization of listed companies"
-# circular (SEBI Oct 6, 2017 categorization), converted from the official
-# .xlsx into this JSON once, offline - see the conversion notes in the
-# project README/commit for how to regenerate it if AMFI publishes an
-# updated list later.
-MARKET_CAP_CLASSIFICATION_PATH = Path(__file__).parent / "market_cap_classification.json"
+app = FastAPI(
+    title="Stock Analyser API",
+    description="Technical and fundamental analysis for NSE-listed stocks.",
+    version="1.0.0",
+)
 
-with open(MARKET_CAP_CLASSIFICATION_PATH, "r") as f:
-    MARKET_CAP_CLASSIFICATION = json.load(f)
-
-
-def get_market_cap_category(symbol):
-    """
-    Looks up a stock's Large/Mid/Small Cap classification by NSE symbol.
-    Returns None (not a made-up category) if the symbol isn't in AMFI's
-    dataset - e.g. a newly-added stock that hasn't been classified yet,
-    or one that's BSE-only.
-    """
-    entry = MARKET_CAP_CLASSIFICATION.get(symbol.upper())
-    return entry["market_cap_category"] if entry else None
-
-
-def get_company_name(symbol):
-    """
-    Resolves a display name for a stock symbol. Preferred source is the
-    AMFI classification data - it already has a real company name for
-    ~2,300 NSE symbols (e.g. "Tata Consultancy Services Ltd."), so no
-    separate hardcoded mapping is needed. Falls back to the bare symbol
-    if it isn't in AMFI's dataset (company_data.py's own JSON only saves
-    "Company": "TCS" - the symbol itself - so it has nothing better to
-    offer as a fallback). Matches strictly by symbol, same as
-    get_market_cap_category() - no fuzzy/name-based matching.
-    """
-    entry = MARKET_CAP_CLASSIFICATION.get(symbol.upper())
-    if entry and entry.get("name"):
-        return entry["name"]
-    return symbol
-
-# Allow the React dev server (running on Vite's default port, 5173) to
-# call this API from the browser. Without this, the browser blocks the
-# request due to the same-origin policy, and you'd see a CORS error in
-# the browser console instead of a response.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.get("/api/hello")
-def hello():
-    return {"message": "Hello from Stock Analyser API"}
-
-
-def get_latest_close_price(symbol):
-    """
-    Returns just the most recent closing price for a symbol - NOT the
-    full analysis. This calls load_stock_data() (parses the CSV, same as
-    the full pipeline needs to) but stops there: no calculate_indicators()
-    (no rolling means, RSI, MACD) and no analyze_stock() (no scoring).
-    That's the whole point - list_stocks() needs to do this for every
-    discovered stock, and must stay cheap even as the stock count grows
-    into the thousands, so only the one cheap value (latest Close) is
-    computed here.
-    Returns None if the CSV is missing or can't be parsed - callers
-    should treat that as "price unavailable", not a hard error, since
-    the rest of a stock's listing (name, sector, category) can still be
-    shown without it.
-    """
+# ---------------------------------------------------------------------------
+# Market-cap classification (Large/Mid/Small Cap)
+# ---------------------------------------------------------------------------
+# Loaded once at import time - ~2,300 entries, so re-reading per request
+# would be pure waste.
+#
+# This is a lookup TABLE, not our stock universe. A symbol appearing here
+# does NOT make it available in the app; only a data/ file pair does.
+#
+# Source: AMFI's "Average Market Capitalization of listed companies"
+# (SEBI's Oct 2017 categorisation), converted from the official .xlsx once,
+# offline. See README for how to regenerate it if AMFI republishes.
+def _load_market_cap_classification():
     try:
-        df = load_stock_data(symbol)
-    except FileNotFoundError:
-        return None
-    if df.empty:
-        return None
-    try:
-        return round(float(df.iloc[-1]["Close"]), 2)
-    except (KeyError, ValueError, TypeError):
-        return None
+        with open(MARKET_CAP_CLASSIFICATION_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, json.JSONDecodeError) as error:
+        # A missing/corrupt classification file degrades the app (no
+        # Large/Mid/Small labels) but must not stop it from starting - every
+        # other feature still works without it.
+        print(f"WARNING: could not load market cap classification: {error}")
+        return {}
 
 
-@app.get("/api/stocks")
-def list_stocks():
-    # ----------------------------------------------------------------------
-    # Dynamic stock discovery
-    # ----------------------------------------------------------------------
-    # The data/{SYMBOL}.csv + data/{SYMBOL}_info.json pair is the ONLY
-    # source of truth for which stocks this backend can serve - not a
-    # hardcoded symbol list, and not AMFI's classification data (which is
-    # used only to look up a category/name for a symbol we already know
-    # about, never to decide whether that symbol exists here).
-    #
-    # This means dropping a new CSV+JSON pair into data/ makes that stock
-    # appear here automatically, with zero code changes anywhere.
+MARKET_CAP_CLASSIFICATION = _load_market_cap_classification()
+
+
+def get_market_cap_category(symbol):
+    """
+    Large/Mid/Small Cap for an NSE symbol, or None if AMFI hasn't
+    classified it (newly listed, BSE-only, etc.). Never invents a category.
+    """
+    entry = MARKET_CAP_CLASSIFICATION.get(symbol.upper())
+    return entry.get("market_cap_category") if entry else None
+
+
+def get_company_name(symbol):
+    """
+    Display name for a symbol, preferring AMFI's real company name
+    ("Tata Consultancy Services Ltd.") over the bare symbol. Falls back to
+    the symbol itself - the stored fundamentals only record "Company":
+    "TCS", so there's nothing better to offer.
+    """
+    entry = MARKET_CAP_CLASSIFICATION.get(symbol.upper())
+    if entry and entry.get("name"):
+        return entry["name"].strip()
+    return symbol
+
+
+# ---------------------------------------------------------------------------
+# Cached stock list
+# ---------------------------------------------------------------------------
+_stock_list_cache = {"signature": None, "value": None}
+
+
+def _data_dir_signature():
+    """
+    A cheap fingerprint of data/: every file's name, size and mtime.
+
+    Comparing this is enough to know whether the cached listing is still
+    valid, and costs one stat() per file rather than a full parse.
+    """
+    if not DATA_DIR.exists():
+        return ()
+
+    entries = []
+    for path in sorted(DATA_DIR.glob("*.csv")) + sorted(DATA_DIR.glob("*_info.json")):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((path.name, stat.st_mtime_ns, stat.st_size))
+    return tuple(entries)
+
+
+def _build_stock_list():
+    """
+    One entry per stock that has BOTH a price CSV and a fundamentals JSON.
+
+    Deliberately excludes rating/score: those require the full indicator +
+    scoring pipeline per stock, which is what /api/stocks/{symbol} is for.
+    """
     available = []
 
-    for csv_path in sorted(Path("data").glob("*.csv")):
-        symbol = csv_path.stem.upper()
-
-        # A CSV alone isn't a complete pair - confirm the matching
-        # info.json exists (and is valid) too. Reuses load_company_data()
-        # rather than duplicating file-reading logic.
-        try:
-            company_data = load_company_data(symbol)
-        except FileNotFoundError:
-            # CSV exists but no matching *_info.json - incomplete pair,
-            # skip it rather than serving a half-populated entry.
+    for symbol in discover_symbols():
+        # Structural check first (header only, no parse): skips a file that
+        # isn't price data at all, so it never becomes a priceless ghost
+        # entry that 422s the moment someone clicks it.
+        if not is_price_file_valid(symbol):
             continue
-        except json.JSONDecodeError:
-            # info.json exists but isn't valid JSON - skip rather than
-            # letting one malformed file break the whole endpoint.
+
+        # An incomplete or malformed pair is skipped rather than served
+        # half-populated - and crucially, rather than breaking the whole
+        # listing for every other stock.
+        try:
+            fundamentals = load_fundamentals(symbol)
+        except (FileNotFoundError, DataFileError):
             continue
 
         entry = {
             "symbol": symbol,
             "name": get_company_name(symbol),
-            "sector": company_data.get("Sector"),
-            "market_cap": company_data.get("Market Cap"),
+            "sector": fundamentals.get("Sector"),
+            "industry": fundamentals.get("Industry"),
+            "market_cap": fundamentals.get("Market Cap"),
             "market_cap_category": get_market_cap_category(symbol),
         }
 
-        # current_price is cheap (see get_latest_close_price above) so we
-        # include it. rating/score are deliberately NOT included here -
-        # they're the literal output of the full technical + scoring
-        # pipeline (calculate_indicators + all four assess_* functions +
-        # calculate_overall_score), and running that for every discovered
-        # stock on every list request is exactly what this endpoint must
-        # avoid as the stock count grows. Get those from
-        # GET /api/stocks/{symbol} instead, one stock at a time.
-        #
-        # Only set the key when we actually have a number - never set it
-        # to None/null, since the frontend's StockCard treats "key absent"
-        # (undefined) as "don't show this", but would crash calling
-        # .toFixed() on an explicit null.
-        price = get_latest_close_price(symbol)
+        # Only set the key when there's a real number. The frontend treats a
+        # missing key as "don't show a price"; an explicit null would make it
+        # try to format nothing.
+        price = latest_close(symbol)
         if price is not None:
             entry["current_price"] = price
 
@@ -170,102 +190,164 @@ def list_stocks():
     return available
 
 
+def get_stock_list():
+    """Returns the cached stock list, rebuilding it only when data/ changes."""
+    signature = _data_dir_signature()
+    if _stock_list_cache["signature"] != signature:
+        _stock_list_cache["value"] = _build_stock_list()
+        _stock_list_cache["signature"] = signature
+    return _stock_list_cache["value"]
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+def health():
+    """Liveness check - useful for confirming the backend is up."""
+    return {"status": "ok"}
+
+
+@app.get("/api/meta")
+def meta():
+    """
+    Describes how the backend is currently configured.
+
+    The frontend uses this to tell the user which market-data provider is
+    actually in use, so "where did this number come from?" always has an
+    answer visible in the UI rather than only in a config file.
+    """
+    market_provider = get_market_data_provider()
+    fundamentals_provider = get_fundamentals_provider()
+
+    provider_ready = True
+    provider_message = None
+    try:
+        market_provider.ensure_ready()
+    except ProviderNotConfigured as error:
+        provider_ready = False
+        provider_message = str(error)
+
+    stocks = get_stock_list()
+
+    return {
+        "stock_count": len(stocks),
+        "market_data_provider": {
+            "name": market_provider.name,
+            "display_name": market_provider.display_name,
+            "configured": MARKET_DATA_PROVIDER,
+            # False means new data can't be FETCHED right now. Already-stored
+            # data still serves fine - the two are independent.
+            "ready": provider_ready,
+            "message": provider_message,
+        },
+        "fundamentals_provider": {
+            "name": fundamentals_provider.name,
+            "display_name": fundamentals_provider.display_name,
+        },
+        "market_cap_classification_loaded": bool(MARKET_CAP_CLASSIFICATION),
+    }
+
+
+@app.get("/api/stocks")
+def list_stocks():
+    """
+    Every stock this backend can serve.
+
+    The data/{SYMBOL}.csv + data/{SYMBOL}_info.json pair is the ONLY source
+    of truth for which stocks exist - not a hardcoded list, and not the AMFI
+    classification file. Dropping a new pair into data/ makes the stock
+    appear here automatically, with no code change and no restart.
+    """
+    return get_stock_list()
+
+
+def _analyse(symbol):
+    """
+    Runs the full pipeline for one symbol, translating storage failures into
+    proper HTTP errors instead of 500s.
+    """
+    try:
+        df = load_price_history(symbol)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"No price data found for '{symbol}'.")
+    except DataFileError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Price data for '{symbol}' could not be read: {error}",
+        )
+
+    try:
+        fundamentals = load_fundamentals(symbol)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"No company data found for '{symbol}'.")
+    except DataFileError as error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Company data for '{symbol}' could not be read: {error}",
+        )
+
+    indicators = calculate_indicators(df)
+    analysis = analyze_stock(indicators, fundamentals)
+    return df, fundamentals, indicators, analysis
+
+
 @app.get("/api/stocks/{stock_name}")
 def get_stock_analysis(stock_name: str):
-    # Normalize to uppercase so /api/stocks/tcs and /api/stocks/TCS both
-    # work, since our CSV/JSON files are named like "TCS.csv".
-    stock_name = stock_name.upper()
+    stock_name = stock_name.strip().upper()
 
-    # Step 1: load the price history CSV for this stock.
-    # If the file doesn't exist, load_stock_data's pd.read_csv() raises
-    # FileNotFoundError - we catch it and turn it into a proper HTTP 404
-    # instead of letting the server crash with a 500 error.
-    try:
-        df = load_stock_data(stock_name)
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No price data found for '{stock_name}'.",
-        )
+    df, fundamentals, indicators, analysis = _analyse(stock_name)
 
-    # Step 2: load the company fundamentals JSON for this stock.
-    try:
-        company_data = load_company_data(stock_name)
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No company data found for '{stock_name}'.",
-        )
-    except json.JSONDecodeError:
-        # Consistent with list_stocks(), which silently skips a symbol
-        # with malformed JSON rather than crashing the whole list. Here,
-        # since the request is for this ONE specific symbol, a silent
-        # skip isn't possible - so we return a clean 404 instead of
-        # letting the unhandled JSONDecodeError bubble up as a 500.
-        raise HTTPException(
-            status_code=404,
-            detail=f"Company data for '{stock_name}' is malformed and could not be read.",
-        )
-
-    # Step 3: run the existing technical indicator + scoring logic.
-    indicators = calculate_indicators(df)
-    analysis = analyze_stock(indicators, company_data)
-
-    # Step 4: build the JSON response.
-    # indicators' numeric values (Current Price, MA20, MA50, RSI, MACD...)
-    # come out of pandas as numpy.float64, which FastAPI/JSON can't
-    # serialize directly - so we wrap each one in float() to convert it
-    # to a plain Python number.
+    # Indicators are already plain floats-or-None (analysis.py converts NaN
+    # to None), so no numpy types or NaN can reach the JSON encoder here.
     return {
         "symbol": stock_name,
-        # Same name-resolution function /api/stocks uses (AMFI-preferred,
-        # symbol fallback) - one source of truth, not duplicated per endpoint.
         "name": get_company_name(stock_name),
+        "as_of": df["Date"].max().strftime("%Y-%m-%d"),
+        "history_days": int(len(df)),
 
         # --- Technical indicators ---
-        "current_price": float(indicators["Current Price"]),
-        "ma20": float(indicators["MA20"]),
-        "ma50": float(indicators["MA50"]),
-        "rsi": float(indicators["RSI"]),
-        "macd": float(indicators["MACD"]),
-        "macd_signal": float(indicators["MACD Signal"]),
+        "current_price": indicators["Current Price"],
+        "ma20": indicators["MA20"],
+        "ma50": indicators["MA50"],
+        "rsi": indicators["RSI"],
+        "macd": indicators["MACD"],
+        "macd_signal": indicators["MACD Signal"],
         "macd_trend": indicators["MACD Trend"],
         "trend": indicators["Trend"],
 
-        # --- Fundamentals (already plain Python types from the JSON file) ---
-        "pe_ratio": company_data.get("PE Ratio"),
-        "eps": company_data.get("EPS"),
-        "revenue_growth": company_data.get("Revenue Growth"),
-        "earnings_growth": company_data.get("Earnings Growth"),
-        "roe": company_data.get("ROE"),
-        "debt_to_equity": company_data.get("Debt to Equity"),
-        "dividend_yield": company_data.get("Dividend Yield"),
-        "sector": company_data.get("Sector"),
-        "industry": company_data.get("Industry"),
-        "week_52_high": company_data.get("52 Week High"),
-        "week_52_low": company_data.get("52 Week Low"),
-        # Raw market cap in rupees, straight from company_data.py's saved
-        # JSON - no classification (Large/Mid/Small Cap) applied here.
-        # It's already a plain Python int/float/None from json.load(), so
-        # no float()/serialization wrapping is needed like the pandas
-        # values above.
-        "market_cap": company_data.get("Market Cap"),
-        # Large/Mid/Small Cap classification, looked up from AMFI's
-        # official dataset by NSE symbol - a DIFFERENT concept from the
-        # raw market_cap above (AMFI's own market-cap number, a 6-month
-        # average, is intentionally not used here at all - only its
-        # category column is). None if this symbol isn't in AMFI's data.
+        # --- Fundamentals (plain Python types straight from the JSON file) ---
+        "pe_ratio": fundamentals.get("PE Ratio"),
+        "eps": fundamentals.get("EPS"),
+        "revenue_growth": fundamentals.get("Revenue Growth"),
+        "earnings_growth": fundamentals.get("Earnings Growth"),
+        "roe": fundamentals.get("ROE"),
+        "debt_to_equity": fundamentals.get("Debt to Equity"),
+        "dividend_yield": fundamentals.get("Dividend Yield"),
+        "sector": fundamentals.get("Sector"),
+        "industry": fundamentals.get("Industry"),
+        "week_52_high": fundamentals.get("52 Week High"),
+        "week_52_low": fundamentals.get("52 Week Low"),
+
+        # Raw market cap in rupees - a different concept from the AMFI
+        # category below, which is a 6-month-average-based classification.
+        "market_cap": fundamentals.get("Market Cap"),
         "market_cap_category": get_market_cap_category(stock_name),
 
-        # --- Assessments from scoring.py ---
+        # --- Assessments ---
         "technical_assessment": analysis["Technical"]["Assessment"],
         "momentum_assessment": analysis["Momentum"]["Assessment"],
         "valuation_assessment": analysis["Valuation"]["Assessment"],
         "fundamentals_assessment": analysis["Fundamentals"]["Assessment"],
+        "price_position_assessment": analysis["Price Position"]["Assessment"],
 
         # --- Overall rating ---
         "overall_rating": analysis["Overall"]["Label"],
         "overall_score": round(float(analysis["Overall"]["Score"]), 1),
+        # How much of the analysis was backed by real data (0-1). The UI
+        # warns the user when this is low, so a score built on partial data
+        # is never mistaken for a fully-informed one.
+        "confidence": analysis["Overall"].get("Confidence"),
 
         # --- Explanations ---
         "reasons": analysis["Overall"]["Reasons"],
@@ -273,10 +355,9 @@ def get_stock_analysis(stock_name: str):
     }
 
 
-# How far back each range should look, relative to the most recent date
-# in the CSV. If the data doesn't actually go back that far (e.g. we only
-# have 1 year of history but someone asks for "5Y"), the filter below just
-# naturally returns whatever's available - it won't error or fabricate data.
+# How far back each chart range looks, relative to the newest date in the
+# CSV. If history doesn't reach that far back, the filter simply returns
+# what exists - it never errors or invents data.
 CHART_RANGE_OFFSETS = {
     "1M": pd.DateOffset(months=1),
     "6M": pd.DateOffset(months=6),
@@ -287,20 +368,20 @@ CHART_RANGE_OFFSETS = {
 
 @app.get("/api/stocks/{stock_name}/chart")
 def get_stock_chart(stock_name: str):
-    stock_name = stock_name.upper()
+    stock_name = stock_name.strip().upper()
 
     try:
-        df = load_stock_data(stock_name)
+        df = load_price_history(stock_name)
     except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"No price data found for '{stock_name}'.")
+    except DataFileError as error:
         raise HTTPException(
-            status_code=404,
-            detail=f"No price data found for '{stock_name}'.",
+            status_code=422,
+            detail=f"Price data for '{stock_name}' could not be read: {error}",
         )
 
-    # Reuse the EXISTING indicator logic instead of recalculating rolling
-    # averages ourselves. calculate_indicators() mutates `df` in place,
-    # adding MA20/MA50/RSI/MACD columns for every row (it also returns a
-    # summary dict of just the latest row, which we don't need here).
+    # Reuses the existing indicator logic rather than recomputing rolling
+    # averages here. It adds MA20/MA50 columns to df in place.
     calculate_indicators(df)
 
     latest_date = df["Date"].max()
@@ -310,18 +391,89 @@ def get_stock_chart(stock_name: str):
         subset = df[df["Date"] >= cutoff]
 
         points = []
-        for _, row in subset.iterrows():
-            points.append({
-                "date": row["Date"].strftime("%Y-%m-%d"),
-                "price": round(float(row["Close"]), 2),
-                # MA20/MA50 are NaN for the first 19/49 rows of the whole
-                # dataset (not enough prior days yet for a full rolling
-                # window) - convert those to None, since NaN isn't valid JSON.
-                "dma20": None if pd.isna(row["MA20"]) else round(float(row["MA20"]), 2),
-                "dma50": None if pd.isna(row["MA50"]) else round(float(row["MA50"]), 2),
-            })
+        for row in subset.itertuples(index=False):
+            # MA20/MA50 are NaN for the first 19/49 rows (not enough prior
+            # days for a full window). NaN is not valid JSON, so it becomes
+            # null and Recharts simply leaves a gap in the line.
+            points.append(
+                {
+                    "date": row.Date.strftime("%Y-%m-%d"),
+                    "price": round(float(row.Close), 2),
+                    "dma20": None if pd.isna(row.MA20) else round(float(row.MA20), 2),
+                    "dma50": None if pd.isna(row.MA50) else round(float(row.MA50), 2),
+                }
+            )
         return points
 
-    # Shape matches exactly what StockChart.jsx already expects:
-    # { "1M": [...], "6M": [...], "1Y": [...], "5Y": [...] }
     return {range_key: points_for_range(range_key) for range_key in CHART_RANGE_OFFSETS}
+
+
+@app.get("/api/stocks/{stock_name}/peers")
+def get_stock_peers(stock_name: str):
+    """
+    Sector peers for a stock, with the comparison metrics already computed.
+
+    This exists so the frontend makes ONE request instead of N+1 (previously
+    it fetched the full stock list, then a full analysis for every sector
+    peer - about 4 extra round trips per stock, and far worse in a big
+    sector). All the data needed here is already in the cached list, so no
+    indicator work runs at all.
+    """
+    stock_name = stock_name.strip().upper()
+
+    stocks = get_stock_list()
+    target = next((entry for entry in stocks if entry["symbol"] == stock_name), None)
+
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"'{stock_name}' is not available.")
+
+    sector = target.get("sector")
+    if not sector:
+        # Not an error: a stock with no sector genuinely has no peer group.
+        return {"sector": None, "peers": [], "sector_average": None}
+
+    peers = []
+    for entry in stocks:
+        if entry.get("sector") != sector:
+            continue
+
+        try:
+            fundamentals = load_fundamentals(entry["symbol"])
+        except (FileNotFoundError, DataFileError):
+            continue
+
+        roe = fundamentals.get("ROE")
+        revenue_growth = fundamentals.get("Revenue Growth")
+        earnings_growth = fundamentals.get("Earnings Growth")
+
+        peers.append(
+            {
+                "symbol": entry["symbol"],
+                "name": entry["name"],
+                "price": entry.get("current_price"),
+                "pe": fundamentals.get("PE Ratio"),
+                # Stored as fractions (0.139); the UI shows whole percents.
+                # Converting here keeps that rule in one place server-side.
+                "roe": round(roe * 100, 2) if roe is not None else None,
+                "debt_equity": fundamentals.get("Debt to Equity"),
+                "revenue_growth": (
+                    round(revenue_growth * 100, 2) if revenue_growth is not None else None
+                ),
+                "earnings_growth": (
+                    round(earnings_growth * 100, 2) if earnings_growth is not None else None
+                ),
+                "dividend_yield": fundamentals.get("Dividend Yield"),
+            }
+        )
+
+    def average(key):
+        values = [peer[key] for peer in peers if peer.get(key) is not None]
+        if not values:
+            return None
+        return round(sum(values) / len(values), 2)
+
+    return {
+        "sector": sector,
+        "peers": sorted(peers, key=lambda peer: peer["symbol"]),
+        "sector_average": {"pe": average("pe"), "roe": average("roe")},
+    }

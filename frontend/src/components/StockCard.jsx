@@ -1,12 +1,13 @@
-import { ratingColorVar } from '../utils/ratingStyles';
+import { ratingColorVar, isRealRating } from '../utils/ratingStyles';
+import { formatCurrency, formatNumber } from '../utils/format.js';
 import './StockCard.css';
 
-// A general-purpose card for showing one stock's headline numbers.
-// Used on Category pages (listing several stocks) and could be reused
-// anywhere else a compact "row" of stock info is needed.
+// A compact row for one stock, used on the category pages.
 //
-// `subtitle` is optional context shown under the name (e.g. sector or
-// market-cap label).
+// Every numeric field goes through the shared formatters, which handle
+// null/undefined by rendering an em-dash. The previous version called
+// `price.toFixed(2)` directly behind an `!== undefined` check, which still
+// crashed on an explicit null.
 function StockCard({ symbol, name, price, rating, score, subtitle, onClick }) {
   return (
     <button type="button" className="stock-card" onClick={onClick}>
@@ -17,16 +18,18 @@ function StockCard({ symbol, name, price, rating, score, subtitle, onClick }) {
       </div>
 
       <div className="stock-card-numbers">
-        {price !== undefined && (
-          <div className="stock-card-price">₹{price.toFixed(2)}</div>
-        )}
+        {price != null && <div className="stock-card-price">{formatCurrency(price)}</div>}
+
         {rating && (
           <div className="stock-card-rating" style={{ color: ratingColorVar(rating) }}>
             {rating}
           </div>
         )}
-        {score !== undefined && (
-          <div className="stock-card-score">{score.toFixed(1)} / 10</div>
+
+        {/* Suppressed for "Insufficient Data", where a score would imply a
+            confidence the underlying data doesn't support. */}
+        {score != null && isRealRating(rating) && (
+          <div className="stock-card-score">{formatNumber(score, 1)} / 10</div>
         )}
       </div>
     </button>
