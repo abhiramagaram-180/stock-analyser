@@ -1,5 +1,7 @@
 # Stock Analyser
 
+[![CI](https://github.com/abhiramagaram-180/stock-analyser/actions/workflows/ci.yml/badge.svg)](https://github.com/abhiramagaram-180/stock-analyser/actions/workflows/ci.yml)
+
 A full-stack app for browsing and analysing Indian (NSE-listed) stocks. A Python/FastAPI backend
 computes technical indicators and a rule-based rating from historical price data and company
 fundamentals; a React/Vite frontend displays that analysis, per-stock charts, and peer/sector
@@ -272,6 +274,42 @@ Peer/sector comparison also used to be an N+1 problem (fetch the whole list, the
 per sector peer) — it's now one endpoint (`/api/stocks/{symbol}/peers`) computed from data already
 in the cache, so a sector with 50 stocks costs the same one request as a sector with 3.
 
+## Development & testing
+
+Install the development tools (pytest, ruff) on top of the normal requirements:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+**Backend** (from the repository root):
+
+```bash
+pytest                       # run all tests (no network, never touches data/)
+pytest --cov=.               # ...with a coverage report
+ruff check .                 # lint
+```
+
+**Frontend** (from `frontend/`):
+
+```bash
+npm test                     # vitest unit tests
+npm run lint
+npm run build
+```
+
+How the tests are built:
+
+- **No network, no real data.** Tests run against a throwaway temp `data/` directory and
+  *fake* providers, so they are fast (seconds), deterministic, and can never corrupt your stocks.
+- **What's covered:** the scoring rules (including boundary values), indicator maths, the storage
+  layer (malformed files, crash-safe writes, caching), every API endpoint and error path, both
+  data providers, and the `manage_stocks.py` add/update/update-all workflow.
+- **Zerodha tests use a fake Kite client.** They verify our own code (config checks, token expiry,
+  data conversion) but do *not* prove the live Zerodha API works.
+- **CI:** GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests and the frontend build on
+  every push and pull request.
+
 ## Project structure
 
 ```
@@ -286,6 +324,8 @@ in the cache, so a sector with 50 stocks costs the same one request as a sector 
 ├── manage_stocks.py                # CLI: add / update / update-all / list
 ├── zerodha_login.py                # daily Kite Connect login helper
 ├── requirements.txt
+├── requirements-dev.txt            # pytest, ruff (development only)
+├── pyproject.toml                 # pytest + ruff configuration
 ├── .env.example                    # documents every optional env var
 ├── providers/
 │   ├── base.py                     # MarketDataProvider / FundamentalsProvider interfaces
@@ -295,6 +335,8 @@ in the cache, so a sector with 50 stocks costs the same one request as a sector 
 │   ├── main.py                     # FastAPI app, HTTP endpoints
 │   └── market_cap_classification.json
 ├── data/                           # committed real stock data (CSV + info JSON pairs)
+├── tests/                          # pytest suite (fake providers, temp data dirs)
+├── .github/workflows/ci.yml        # CI: lint + tests + build on every push
 └── frontend/
     ├── src/
     │   ├── api.js                  # the one place the backend URL is configured

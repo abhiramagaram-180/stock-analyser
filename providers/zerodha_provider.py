@@ -116,6 +116,10 @@ class ZerodhaProvider(MarketDataProvider):
         except (OSError, json.JSONDecodeError):
             return None
 
+        # Valid JSON is not necessarily the object we wrote (e.g. "[]").
+        if not isinstance(cached, dict):
+            return None
+
         token = cached.get("access_token")
         generated_at = cached.get("generated_at")
         if not token or not generated_at:
@@ -209,8 +213,10 @@ class ZerodhaProvider(MarketDataProvider):
             if age < _INSTRUMENTS_CACHE_MAX_AGE_SECONDS:
                 try:
                     with open(cache_path, "r", encoding="utf-8") as file:
-                        self._instrument_tokens = json.load(file)
-                    return self._instrument_tokens
+                        cached = json.load(file)
+                    if isinstance(cached, dict) and cached:
+                        self._instrument_tokens = cached
+                        return cached
                 except (OSError, json.JSONDecodeError):
                     pass  # Corrupt cache - fall through and re-fetch.
 

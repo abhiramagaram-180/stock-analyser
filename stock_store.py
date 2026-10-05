@@ -118,7 +118,13 @@ def _parse_price_history(path_str, _stamp):
     cache and forces a fresh parse. maxsize bounds memory so a universe of
     thousands of stocks can't cache them all into RAM at once.
     """
-    df = pd.read_csv(path_str)
+    try:
+        df = pd.read_csv(path_str)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
+        # A zero-byte or corrupted file is a data problem, not a crash.
+        # Translating here means every caller only has to know about our
+        # own DataFileError, not pandas' internal exception types.
+        raise DataFileError(f"{path_str} could not be parsed: {error}") from error
 
     required = {"Date", "Close"}
     missing = required - set(df.columns)

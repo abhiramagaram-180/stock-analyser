@@ -64,9 +64,14 @@ export function formatDate(value) {
   if (!value) return EMPTY;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return EMPTY;
+  // The API sends a plain calendar date ("2026-08-21"), which JavaScript
+  // parses as midnight UTC. Formatting in the viewer's LOCAL timezone would
+  // show the previous day for anyone west of UTC (e.g. the US), so format in
+  // UTC to keep the calendar day exactly as sent.
   return date.toLocaleDateString('en-IN', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'UTC',
   });
 }

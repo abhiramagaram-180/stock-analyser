@@ -269,23 +269,27 @@ def _analyse(symbol):
     """
     try:
         df = load_price_history(symbol)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"No price data found for '{symbol}'.")
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=404, detail=f"No price data found for '{symbol}'."
+        ) from error
     except DataFileError as error:
         raise HTTPException(
             status_code=422,
             detail=f"Price data for '{symbol}' could not be read: {error}",
-        )
+        ) from error
 
     try:
         fundamentals = load_fundamentals(symbol)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"No company data found for '{symbol}'.")
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=404, detail=f"No company data found for '{symbol}'."
+        ) from error
     except DataFileError as error:
         raise HTTPException(
             status_code=422,
             detail=f"Company data for '{symbol}' could not be read: {error}",
-        )
+        ) from error
 
     indicators = calculate_indicators(df)
     analysis = analyze_stock(indicators, fundamentals)
@@ -372,13 +376,15 @@ def get_stock_chart(stock_name: str):
 
     try:
         df = load_price_history(stock_name)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail=f"No price data found for '{stock_name}'.")
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=404, detail=f"No price data found for '{stock_name}'."
+        ) from error
     except DataFileError as error:
         raise HTTPException(
             status_code=422,
             detail=f"Price data for '{stock_name}' could not be read: {error}",
-        )
+        ) from error
 
     # Reuses the existing indicator logic rather than recomputing rolling
     # averages here. It adds MA20/MA50 columns to df in place.

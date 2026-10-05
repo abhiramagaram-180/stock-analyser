@@ -32,6 +32,13 @@ Thumbs.db
 # Python tooling
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
+
+# Test coverage output
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # Build files
 build/
